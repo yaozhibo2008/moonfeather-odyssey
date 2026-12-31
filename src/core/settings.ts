@@ -51,12 +51,12 @@ export function saveSettings(s: Settings): void {
 
 export function snowCount(q: Quality): number {
   if (q === 'high') return 1400;
-  if (q === 'medium') return 700;
-  return 220;
+  if (q === 'medium') return 840;
+  return 350;
 }
 
 export function particleBudget(q: Quality): number {
   if (q === 'high') return 180;
-  if (q === 'medium') return 90;
-  return 36;
+  if (q === 'medium') return 108;
+  return 45;
 }

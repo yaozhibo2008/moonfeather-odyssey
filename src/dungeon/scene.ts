@@ -21,6 +21,10 @@ export function buildDungeonScene(plan: DungeonPlan): DungeonScene {
     group.add(mesh);
   };
 
+  const runeGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.12, 8);
+  const runes = new THREE.InstancedMesh(runeGeo, runeMat, plan.rooms.length);
+  const dummy = new THREE.Object3D();
+
   for (const room of plan.rooms) {
     const tint = room.role === 'treasure' ? 0x8a7344 : room.role === 'elite' ? 0x6a4868 : room.role === 'exit' ? 0x5a6e94 : 0x6d7c94;
     addFloor(room.x, room.z, room.hw, room.hd, tint);
@@ -52,10 +56,15 @@ export function buildDungeonScene(plan: DungeonPlan): DungeonScene {
         group.add(wall);
       }
     }
-    const rune = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.12, 8), runeMat);
-    rune.position.set(room.x, 0.08, room.z);
-    group.add(rune);
+    dummy.position.set(room.x, 0.08, room.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    runes.setMatrixAt(plan.rooms.indexOf(room), dummy.matrix);
   }
+  runes.instanceMatrix.needsUpdate = true;
+  runes.computeBoundingSphere();
+  group.add(runes);
 
   for (const link of plan.links) addFloor(link.x, link.z, link.hw, link.hd, 0x5c6c84);
 
@@ -84,6 +93,7 @@ export function buildDungeonScene(plan: DungeonPlan): DungeonScene {
   for (const room of plan.rooms) {
     const lamp = new THREE.PointLight(0xb9ccff, 8, 18, 2);
     lamp.position.set(room.x, 3.2, room.z);
+    lamp.userData.accent = true;
     group.add(lamp);
   }
 

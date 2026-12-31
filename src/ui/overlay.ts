@@ -80,6 +80,7 @@ export class Overlay {
   cleared = false;
   settings: Settings;
   hasSave = false;
+  private lastFpsText = '';
 
   constructor(root: HTMLElement, settings: Settings) {
     this.root = root;
@@ -139,7 +140,13 @@ export class Overlay {
     }
     const fps = this.el('#fps');
     fps.hidden = !h.showFps;
-    fps.textContent = `${h.fps.toFixed(0)} FPS`;
+    if (h.showFps) {
+      const text = `${h.fps.toFixed(0)} FPS`;
+      if (text !== this.lastFpsText) {
+        fps.textContent = text;
+        this.lastFpsText = text;
+      }
+    }
     const boss = this.el('#bossbar');
     boss.hidden = !h.bossVisible;
     this.el('#boss-name').textContent = h.bossName;

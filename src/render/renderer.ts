@@ -26,7 +26,7 @@ export class RenderStack {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = profile.shadows;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.camera = new THREE.PerspectiveCamera(50, 1, 0.12, 280);
+    this.camera = new THREE.PerspectiveCamera(50, 1, 0.12, profile.far);
     this.resize();
     this.rebuildComposer();
   }
@@ -34,6 +34,9 @@ export class RenderStack {
   applyProfile(profile: QualityProfile): void {
     this.profile = profile;
     this.renderer.shadowMap.enabled = profile.shadows;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.camera.far = profile.far;
+    this.camera.updateProjectionMatrix();
     this.resize();
     this.rebuildComposer();
   }

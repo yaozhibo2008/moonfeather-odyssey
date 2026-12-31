@@ -13,6 +13,8 @@ export class Atmosphere {
   night = 1;
   private biomeColor = 0x121a2c;
   private biomeDensity = 0.02;
+  private fogMul = 1;
+  private skyRadius = 220;
 
   constructor(scene: THREE.Scene, quality: Quality) {
     this.hemi = new THREE.HemisphereLight(0x8ea4d8, 0x1a2230, 0.42);
@@ -66,7 +68,7 @@ export class Atmosphere {
     scene.fog = new THREE.FogExp2(0x8aa0c0, 0.018);
     scene.background = new THREE.Color(0x8aa0c0);
 
-    this.count = snowCount(quality);
+    this.count = snowCount('high');
     this.snowPos = new Float32Array(this.count * 3);
     for (let i = 0; i < this.count; i++) this.resetFlake(i, true);
     const geo = new THREE.BufferGeometry();
@@ -81,13 +83,18 @@ export class Atmosphere {
     this.snow = new THREE.Points(geo, mat);
     this.snow.frustumCulled = false;
     scene.add(this.snow);
+    this.snow.geometry.setDrawRange(0, snowCount(quality));
   }
 
-  setQuality(quality: Quality, shadows: boolean, shadowSize: number): void {
+  setQuality(quality: Quality, shadows: boolean, shadowSize: number, fogMul = 1, far = 280): void {
     this.sun.castShadow = shadows;
     this.sun.shadow.mapSize.set(shadowSize, shadowSize);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
+    this.fogMul = fogMul;
+    this.skyRadius = Math.max(120, far - 8);
+    this.sky.scale.setScalar(this.skyRadius / 220);
+    this.moonFill.visible = quality !== 'low';
     const next = snowCount(quality);
     this.snow.geometry.setDrawRange(0, Math.min(next, this.count));
   }
@@ -101,7 +108,7 @@ export class Atmosphere {
   private applyBiome(scene: THREE.Scene): void {
     const fog = scene.fog as THREE.FogExp2;
     fog.color.set(this.biomeColor);
-    fog.density = this.biomeDensity;
+    fog.density = this.biomeDensity * this.fogMul;
     (scene.background as THREE.Color).set(this.biomeColor);
   }
 

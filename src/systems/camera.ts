@@ -18,6 +18,7 @@ export class CameraRig {
   private look = new THREE.Vector3();
   private desired = new THREE.Vector3();
   private pivot = new THREE.Vector3();
+  private lockTmp = new THREE.Vector3();
   private boom = 7.2;
   shakeEnabled = true;
   shakeScale = 1;
@@ -106,7 +107,7 @@ export class CameraRig {
     if (titleOrbit) this.look.x += 1.8;
     if (lockPoint) {
       const midY = (lookY + (frame?.lockHeight ?? lockPoint.y)) * 0.5;
-      this.look.lerp(new THREE.Vector3(lockPoint.x, midY, lockPoint.z), 1 - Math.exp(-6 * dt));
+      this.look.lerp(this.lockTmp.set(lockPoint.x, midY, lockPoint.z), 1 - Math.exp(-6 * dt));
     }
     camera.lookAt(this.look);
 

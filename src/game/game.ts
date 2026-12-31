@@ -26,7 +26,7 @@ import { RenderStack } from '../render/renderer';
 import { AudioSys } from '../systems/audio';
 import { CameraRig } from '../systems/camera';
 import { Overlay } from '../ui/overlay';
-import { biomeFog, buildWorld, collide, setLighthouseLit, type WorldRefs } from '../world/world';
+import { applyWorldQuality, biomeFog, buildWorld, collide, setLighthouseLit, tickFeathers, type WorldRefs } from '../world/world';
 import { inWalkable } from '../dungeon/generate';
 
 interface Bolt { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number; life: number; dmg: number }
@@ -52,6 +52,12 @@ export class Game {
   private bolts: Bolt[] = [];
   private drops: Drop[] = [];
   private hazards: Hazard[] = [];
+  private boltPool: THREE.Mesh[] = [];
+  private dropPool: THREE.Mesh[] = [];
+  private outlinePool: THREE.Mesh[] = [];
+  private camTarget = new THREE.Vector3();
+  private lockVec = new THREE.Vector3();
+  private projVec = new THREE.Vector3();
 
   private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' | 'codex' | 'photo' | 'quests' | 'cutscene' | 'tutorial' = 'title';
   private px = 0;
@@ -156,7 +162,6 @@ export class Game {
   private camSave = { yaw: 0.35, pitch: 0.42, distance: 7.2, fov: 50 };
   private dummy!: THREE.Group;
   private pickups: { id: string; kind: 'shard' | 'crate'; x: number; z: number; mesh: THREE.Object3D }[] = [];
-  private outlines: THREE.Mesh[] = [];
   private bufLight = 0;
   private bufHeavy = 0;
   private bufDodge = 0;
@@ -185,6 +190,7 @@ export class Game {
     this.makeWorldPickups();
     this.makeDummy();
     this.spawnFoes();
+    this.initPools();
     this.render.bindScene(this.scene);
     this.applySettings(this.settings);
     this.bindUi();
@@ -436,8 +442,9 @@ export class Game {
     const profile = profileFor(s.quality, 0);
     this.render.applyProfile(profile);
     this.render.bindScene(this.scene);
-    this.atmos.setQuality(s.quality, profile.shadows, profile.shadowSize);
+    this.atmos.setQuality(s.quality, profile.shadows, profile.shadowSize, profile.fogMul, profile.far);
     this.vfx.setQuality(s.quality);
+    this.applyQualityScene(s.quality);
     this.cam.shakeEnabled = s.shake && s.shakeIntensity > 0;
     this.cam.shakeScale = s.shakeIntensity;
     this.dmg.enabled = s.damageNumbers;
@@ -567,7 +574,7 @@ export class Game {
   private frame(dt: number): void {
     this.time += dt;
     this.fpsAcc += dt; this.fpsN++;
-    if (this.fpsAcc >= 0.4) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
+    if (this.fpsAcc >= 0.25) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
     this.input.sampleMove();
     const i = this.input.intents;
     if (this.rebindAction) this.captureRebind();
@@ -590,14 +597,15 @@ export class Game {
     } else {
       animateHeroine(this.heroine, this.time, false, 0, 0, 0.1);
     }
-    const target = new THREE.Vector3(this.px, 0, this.pz);
+    this.camTarget.set(this.px, 0, this.pz);
+    const target = this.camTarget;
     const lock = this.lockTarget();
     if (this.mode !== 'photo') {
       const lockY = lock ? this.lockHeight(lock) : 1.2;
       this.cam.update(
         this.render.camera,
         target,
-        lock ? new THREE.Vector3(lock.x, lockY, lock.z) : null,
+        lock ? this.lockVec.set(lock.x, lockY, lock.z) : null,
         dt,
         this.time,
         this.mode === 'title',
@@ -617,6 +625,8 @@ export class Game {
     this.heroine.root.position.set(this.px, 0, this.pz);
     this.heroine.root.rotation.y = this.pyaw;
     this.syncWorld();
+    tickFeathers(this.world, this.time);
+    if (this.settings.quality === 'low') applyWorldQuality(this.world, 'low', this.px, this.pz, this.region);
     this.syncFox();
     this.syncOutlines();
     this.render.render(this.scene);
@@ -1262,10 +1272,11 @@ export class Game {
   }
 
   private spawnBolt(x: number, z: number, tx: number, tz: number, dmg: number): void {
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshStandardMaterial({ color: 0xc8ecff, emissive: 0x7ec8ff, emissiveIntensity: 1.4 }));
+    const mesh = this.boltPool.find((m) => !m.visible);
+    if (!mesh) return;
     const dx = tx - x, dz = tz - z, l = Math.hypot(dx, dz) || 1;
+    mesh.visible = true;
     mesh.position.set(x, 1.3, z);
-    this.scene.add(mesh);
     this.bolts.push({ mesh, x, z, vx: (dx / l) * 11, vz: (dz / l) * 11, life: 2.2, dmg });
   }
 
@@ -1275,14 +1286,15 @@ export class Game {
       b.life -= dt; b.x += b.vx * dt; b.z += b.vz * dt;
       b.mesh.position.set(b.x, 1.3, b.z);
       if (dist2(b.x, b.z, this.px, this.pz) < 0.55 * 0.55) { this.hurtPlayer(b.dmg); b.life = 0; }
-      if (b.life <= 0) { this.scene.remove(b.mesh); this.bolts.splice(i, 1); }
+      if (b.life <= 0) { b.mesh.visible = false; this.bolts.splice(i, 1); }
     }
   }
 
   private spawnDrop(x: number, z: number, item: Item): void {
-    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), new THREE.MeshStandardMaterial({ color: 0xffe08a, emissive: 0xffc14a, emissiveIntensity: 1.2 }));
+    const mesh = this.dropPool.find((m) => !m.visible);
+    if (!mesh) return;
+    mesh.visible = true;
     mesh.position.set(x, 0.5, z);
-    this.scene.add(mesh);
     this.drops.push({ mesh, x, z, item, gold: 0, potion: false });
   }
 
@@ -1294,13 +1306,12 @@ export class Game {
         if (d.item) this.bag.push(d.item);
         this.gold += d.gold;
         if (d.potion) this.potions++;
-        this.scene.remove(d.mesh);
+        d.mesh.visible = false;
         this.drops.splice(i, 1);
         this.audio.pickup();
       }
     }
     for (const f of this.world.feathers) {
-      f.mesh.rotation.y += 0.03;
       if (!f.taken && dist2(this.px, this.pz, f.x, f.z) < 1.8 * 1.8) this.takeFeather(f.id);
     }
   }
@@ -1309,7 +1320,7 @@ export class Game {
     if (this.feathers.includes(id)) return;
     this.feathers.push(id);
     const ref = this.world.feathers.find((f) => f.id === id);
-    if (ref) { ref.taken = true; ref.mesh.visible = false; }
+    if (ref) { ref.taken = true; }
     const info = FEATHERS.find((f) => f.id === id);
     this.banner = info ? `获得月羽·${info.name}` : '获得月羽';
     this.bannerT = 2;
@@ -1580,9 +1591,9 @@ export class Game {
   }
 
   private projectReticle(f: Foe): { x: number; y: number } | null {
-    const v = new THREE.Vector3(f.x, this.lockHeight(f), f.z).project(this.render.camera);
-    if (v.z > 1) return null;
-    return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight };
+    this.projVec.set(f.x, this.lockHeight(f), f.z).project(this.render.camera);
+    if (this.projVec.z > 1) return null;
+    return { x: (this.projVec.x * 0.5 + 0.5) * innerWidth, y: (-this.projVec.y * 0.5 + 0.5) * innerHeight };
   }
 
   private lockHeight(f: Foe): number {
@@ -1732,6 +1743,7 @@ export class Game {
     this.dungeon = plan;
     this.dungeonScene = buildDungeonScene(plan);
     this.scene.add(this.dungeonScene.group);
+    this.applyQualityScene(this.settings.quality);
     this.world.group.visible = false;
     this.inDungeon = true;
     this.region = 'dungeon';
@@ -1812,6 +1824,7 @@ export class Game {
     this.dungeon = null;
     this.inDungeon = false;
     this.world.group.visible = true;
+    this.applyQualityScene(this.settings.quality);
     this.px = 112;
     this.pz = 184;
     this.region = 'temple';
@@ -1918,7 +1931,7 @@ export class Game {
       if (loot.item) this.bag.push(loot.item);
       this.gold += loot.gold;
       if (loot.potion) this.potions++;
-      this.scene.remove(loot.mesh);
+      loot.mesh.visible = false;
       this.drops = this.drops.filter((d) => d !== loot);
       this.audio.fox();
       this.vfx.burst(this.foxX, 0.6, this.foxZ, 0xdce8ff, 6);
@@ -2278,20 +2291,62 @@ export class Game {
     if (this.region === 'arena' && this.pz > 240) this.playCutscene('boss3');
   }
 
-  private syncOutlines(): void {
-    for (const m of this.outlines) this.scene.remove(m);
-    this.outlines = [];
-    if (!this.settings.colorblind) return;
-    for (const f of this.foes) {
-      if (!f.alive || !f.root.visible) continue;
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(f.radius + 0.15, f.radius + 0.38, 16),
-        new THREE.MeshBasicMaterial({ color: isBoss(f.kind) ? 0xffc14a : 0x3df0ff, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }),
-      );
+  private initPools(): void {
+    const boltGeo = new THREE.SphereGeometry(0.16, 8, 6);
+    const boltMat = new THREE.MeshStandardMaterial({ color: 0xc8ecff, emissive: 0x7ec8ff, emissiveIntensity: 1.4 });
+    for (let i = 0; i < 28; i++) {
+      const mesh = new THREE.Mesh(boltGeo, boltMat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.boltPool.push(mesh);
+    }
+    const dropGeo = new THREE.OctahedronGeometry(0.22, 0);
+    const dropMat = new THREE.MeshStandardMaterial({ color: 0xffe08a, emissive: 0xffc14a, emissiveIntensity: 1.2 });
+    for (let i = 0; i < 24; i++) {
+      const mesh = new THREE.Mesh(dropGeo, dropMat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.dropPool.push(mesh);
+    }
+    const ringGeo = new THREE.RingGeometry(0.55, 0.78, 16);
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x3df0ff, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+    for (let i = 0; i < 28; i++) {
+      const ring = new THREE.Mesh(ringGeo, ringMat.clone());
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(f.x, 0.08, f.z);
+      ring.visible = false;
       this.scene.add(ring);
-      this.outlines.push(ring);
+      this.outlinePool.push(ring);
+    }
+  }
+
+  private applyQualityScene(quality: Settings['quality']): void {
+    applyWorldQuality(this.world, quality, this.px, this.pz, this.region);
+    const shadows = quality !== 'low';
+    this.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      if (mesh.userData.castShadow === undefined) mesh.userData.castShadow = mesh.castShadow;
+      mesh.castShadow = shadows && Boolean(mesh.userData.castShadow);
+    });
+    if (this.dungeonScene) {
+      this.dungeonScene.group.traverse((o) => {
+        const light = o as THREE.PointLight;
+        if (light.isPointLight && light.userData.accent) light.visible = quality !== 'low';
+      });
+    }
+  }
+
+  private syncOutlines(): void {
+    for (const ring of this.outlinePool) ring.visible = false;
+    if (!this.settings.colorblind) return;
+    let n = 0;
+    for (const f of this.foes) {
+      if (!f.alive || !f.root.visible || n >= this.outlinePool.length) continue;
+      const ring = this.outlinePool[n++];
+      ring.visible = true;
+      ring.position.set(f.x, 0.08, f.z);
+      ring.scale.setScalar((f.radius + 0.26) / 0.66);
+      (ring.material as THREE.MeshBasicMaterial).color.set(isBoss(f.kind) ? 0xffc14a : 0x3df0ff);
     }
   }
 
