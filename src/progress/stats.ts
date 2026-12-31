@@ -20,6 +20,9 @@ export interface DerivedStats {
   dodgeCost: number;
   skillMul: number;
   heavyMul: number;
+  pierce: number;
+  comboBonus: number;
+  ward: number;
 }
 
 function affixSum(items: (Item | null)[], key: string): number {
@@ -51,5 +54,8 @@ export function deriveStats(level: number, skills: SkillMap, weapon: Item | null
     dodgeCost: Math.max(10, 20 - s('dodgeSta') * 2),
     skillMul: 1 + s('skillDmg') * 0.1,
     heavyMul: 1 + s('heavy') * 0.12,
+    pierce: affixSum(gear, 'pierce'),
+    comboBonus: affixSum(gear, 'combo'),
+    ward: affixSum(gear, 'ward'),
   };
 }

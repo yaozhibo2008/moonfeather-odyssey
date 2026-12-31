@@ -137,4 +137,6 @@ export class AudioSys {
   warn(): void { this.env(240, 0.16, 'square', 0.04); }
   level(): void { this.env(520, 0.2, 'sine', 0.07); this.env(780, 0.28, 'triangle', 0.05); }
   pickup(): void { this.env(880, 0.16, 'sine', 0.06); }
+  fox(): void { this.env(740, 0.12, 'sine', 0.05); this.env(1100, 0.16, 'triangle', 0.03); }
+  heal(): void { this.env(480, 0.28, 'sine', 0.06); this.env(720, 0.32, 'triangle', 0.04); }
 }

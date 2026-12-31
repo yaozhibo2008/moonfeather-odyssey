@@ -12,6 +12,12 @@ import { animateHeroine, createHeroine, type HeroineRig } from '../entities/hero
 import { DamageLayer, Vfx } from '../combat/vfx';
 import { rollItem, sellValue, type Item } from '../progress/inventory';
 import { deriveStats, type DerivedStats } from '../progress/stats';
+import { DIFFICULTY_NAME, scaleFor, type Difficulty, type DiffScale } from '../progress/difficulty';
+import { loadLeaderboard, recordEndless, rollPerks } from '../progress/endless';
+import { clampDungeon, generateDungeon, type DungeonPlan } from '../dungeon/generate';
+import { buildDungeonScene, type DungeonScene } from '../dungeon/scene';
+import { hashSeed, randomSeedString } from '../dungeon/rng';
+import { animateFox, createMoonFox, type FoxRig } from '../entities/fox';
 import { Atmosphere } from '../render/atmosphere';
 import { profileFor } from '../render/quality';
 import { RenderStack } from '../render/renderer';
@@ -42,7 +48,7 @@ export class Game {
   private bolts: Bolt[] = [];
   private drops: Drop[] = [];
 
-  private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' = 'title';
+  private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' = 'title';
   private px = 0;
   private pz = 4;
   private pyaw = 0;
@@ -85,6 +91,37 @@ export class Game {
   private cleared = false;
   private stats: DerivedStats = deriveStats(1, {}, null, null);
   private wispSeq = 0;
+  private fox: FoxRig;
+  private foxX = 1.2;
+  private foxZ = 3.2;
+  private foxCd = 8;
+  private foxHop = 0;
+  private difficulty: Difficulty = 'normal';
+  private ngPlus = 0;
+  private scale: DiffScale = scaleFor('normal', 0);
+  private dungeonUnlocked = false;
+  private endlessUnlocked = false;
+  private inDungeon = false;
+  private dungeon: DungeonPlan | null = null;
+  private dungeonScene: DungeonScene | null = null;
+  private chestOpened = false;
+  private lastSeed = '';
+  private bestDungeonRooms = 0;
+  private clearedSeeds: string[] = [];
+  private endless = false;
+  private wave = 0;
+  private score = 0;
+  private waveTime = 0;
+  private perkBlade = 1;
+  private perkCd = 1;
+  private perkStam = 1;
+  private perkSpeed = 1;
+  private perkLeech = 0;
+  private perkDodgeHeal = false;
+  private perkFrost = false;
+  private shield = 0;
+  private shieldMax = 0;
+  private pendingNg = false;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.settings = loadSettings();
@@ -100,6 +137,8 @@ export class Game {
     this.vfx = new Vfx(this.settings.quality);
     this.scene.add(this.vfx.group);
     this.dmg = new DamageLayer(uiRoot);
+    this.fox = createMoonFox();
+    this.scene.add(this.fox.root);
     this.spawnFoes();
     this.render.bindScene(this.scene);
     this.applySettings(this.settings);
@@ -125,7 +164,31 @@ export class Game {
     };
     requestAnimationFrame(loop);
     window.__ready = true;
-    window.__app = { renderer: this.render.renderer };
+    window.__app = {
+      renderer: this.render.renderer,
+      debug: {
+        startNew: (diff: string) => this.applyDifficulty(diff),
+        enterDungeon: (seed: string) => {
+          this.dungeonUnlocked = true;
+          this.enterDungeon(seed);
+        },
+        startEndless: () => {
+          this.endlessUnlocked = true;
+          this.startEndless();
+        },
+        state: () => ({
+          region: this.region,
+          inDungeon: this.inDungeon,
+          seed: this.dungeon?.seed ?? '',
+          floor: this.dungeon?.floor ?? 0,
+          endless: this.endless,
+          wave: this.wave,
+          difficulty: this.difficulty,
+          fox: true,
+          rooms: this.dungeon?.rooms.length ?? 0,
+        }),
+      },
+    };
   }
 
   private refreshStats(): void {
@@ -142,9 +205,18 @@ export class Game {
     };
     this.ui.onNew = () => {
       this.audio.unlock();
-      this.resetRun();
-      this.enterPlay();
+      this.pendingNg = false;
+      this.mode = 'diff';
+      this.ui.setMode('diff');
     };
+    this.ui.onNgPlus = () => {
+      this.audio.unlock();
+      this.startNgPlus();
+    };
+    this.ui.onDifficulty = (d) => this.applyDifficulty(d);
+    this.ui.onDungeonStart = (seed) => this.enterDungeon(seed);
+    this.ui.onPerk = (id) => this.choosePerk(id);
+    this.ui.onEndlessStart = () => this.startEndless();
     this.ui.onResume = () => {
       if (this.mode === 'dead') this.revive();
       else this.enterPlay();
@@ -157,12 +229,20 @@ export class Game {
     this.ui.onTitle = () => {
       this.mode = 'title';
       this.ui.hasSave = hasSave();
+      this.ui.cleared = this.cleared || Boolean(loadSave()?.cleared);
       this.ui.setMode('title');
       this.audio.setMode('menu');
     };
     this.ui.onSettings = (s) => this.applySettings(s);
     this.ui.onDialogueClose = () => this.enterPlay();
-    this.ui.onPanelClose = () => this.enterPlay();
+    this.ui.onPanelClose = () => {
+      if (this.mode === 'diff' || this.ui.mode === 'diff') {
+        this.mode = 'title';
+        this.ui.setMode('title');
+        return;
+      }
+      this.enterPlay();
+    };
     this.ui.onEquip = (uid) => this.equip(uid);
     this.ui.onSell = (uid) => this.sell(uid);
     this.ui.onSkill = (id) => this.spendSkill(id);
@@ -244,12 +324,17 @@ export class Game {
     this.skills = {}; this.bag = []; this.weapon = rollItem('weapon', 1); this.amulet = null;
     this.potions = 2; this.shards = 0; this.quest = 1; this.feathers = [];
     this.forestKills = 0; this.cleared = false; this.lunar = 0; this.playTime = 0;
+    this.ngPlus = this.pendingNg ? this.ngPlus : 0;
+    this.dungeonUnlocked = false; this.endlessUnlocked = false;
+    this.inDungeon = false; this.endless = false;
+    this.scale = scaleFor(this.difficulty, this.ngPlus);
     this.refreshStats();
     this.hp = this.stats.maxHp;
     this.stamina = this.stats.maxStam;
     for (const lh of this.world.lights) setLighthouseLit(this.world, lh.id, lh.id === 1);
     for (const f of this.world.feathers) { f.taken = false; f.mesh.visible = true; }
     this.spawnFoes();
+    this.foxX = 1.2; this.foxZ = 3.2;
   }
 
   private applySave(s: SaveData): void {
@@ -260,6 +345,16 @@ export class Game {
     this.bag = s.bag ?? []; this.weapon = s.weapon ?? null; this.amulet = s.amulet ?? null;
     this.potions = s.potions ?? 2; this.shards = s.shards ?? 0; this.quest = s.quest ?? 1;
     this.feathers = s.feathers ?? []; this.cleared = s.cleared ?? false; this.forestKills = s.forestKills ?? 0;
+    this.difficulty = s.difficulty ?? 'normal';
+    this.ngPlus = s.ngPlus ?? 0;
+    this.dungeonUnlocked = s.dungeonUnlocked ?? false;
+    this.endlessUnlocked = s.endlessUnlocked ?? false;
+    this.lastSeed = s.lastSeed ?? '';
+    this.bestDungeonRooms = s.bestDungeonRooms ?? 0;
+    this.clearedSeeds = s.clearedSeeds ?? [];
+    this.scale = scaleFor(this.difficulty, this.ngPlus);
+    this.ui.setDifficultyValue(this.difficulty);
+    this.ui.cleared = this.cleared;
     this.refreshStats();
     (s.lights ?? [true, false, false, false, false]).forEach((lit, i) => setLighthouseLit(this.world, i + 1, lit));
     for (const f of this.world.feathers) {
@@ -277,6 +372,9 @@ export class Game {
       quest: this.quest, feathers: this.feathers, lights: this.world.lights.map((l) => l.lit),
       deadIds: this.foes.filter((f) => !f.alive && f.kind !== 'wisp').map((f) => f.id),
       cleared: this.cleared, forestKills: this.forestKills,
+      difficulty: this.difficulty, ngPlus: this.ngPlus,
+      dungeonUnlocked: this.dungeonUnlocked, endlessUnlocked: this.endlessUnlocked,
+      lastSeed: this.lastSeed, bestDungeonRooms: this.bestDungeonRooms, clearedSeeds: this.clearedSeeds,
     };
     writeSave(data);
     this.ui.hasSave = true;
@@ -286,6 +384,7 @@ export class Game {
     for (const f of this.foes) this.scene.remove(f.root);
     this.foes = [];
     const add = (f: Foe) => {
+      this.scaleFoe(f);
       if (dead.includes(f.id)) { f.alive = false; f.hp = 0; f.root.visible = false; }
       this.scene.add(f.root);
       this.foes.push(f);
@@ -343,6 +442,7 @@ export class Game {
     this.heroine.root.position.set(this.px, 0, this.pz);
     this.heroine.root.rotation.y = this.pyaw;
     this.syncWorld();
+    this.syncFox();
     this.render.render(this.scene);
     this.drawUi();
     this.dmg.update(dt, this.render.camera, innerWidth, innerHeight);
@@ -359,7 +459,9 @@ export class Game {
     if (this.comboT <= 0) this.combo = 0;
     this.iframe = Math.max(0, this.iframe - dt);
     this.stamDelay = Math.max(0, this.stamDelay - dt);
-    if (this.stamDelay <= 0) this.stamina = Math.min(this.stats.maxStam, this.stamina + 22 * dt);
+    if (this.stamDelay <= 0) this.stamina = Math.min(this.stats.maxStam, this.stamina + 22 * this.perkStam * dt);
+    this.updateFox(dt);
+    if (this.endless) this.tickEndless(dt);
     const look = this.input.intents;
     if (!this.lockId) {
       this.cam.yaw -= look.lookDX * 0.005;
@@ -367,7 +469,9 @@ export class Game {
     }
     if (look.lock) this.toggleLock();
     if (look.interact) this.tryInteract();
-    const next = regionAt(this.px, this.pz);
+    if (this.region === 'temple') this.dungeonUnlocked = true;
+    if (this.region === 'arena') this.endlessUnlocked = true;
+    const next = this.inDungeon ? 'dungeon' : regionAt(this.px, this.pz);
     if (next !== this.region) {
       this.region = next;
       this.banner = REGION_NAME[next];
@@ -393,10 +497,10 @@ export class Game {
     const cos = Math.cos(this.cam.yaw);
     const wx = ix * cos + iz * sin;
     const wz = -ix * sin + iz * cos;
-    const speed = this.action.startsWith('atk') ? this.stats.speed * 0.4 : this.stats.speed;
+    const speed = (this.action.startsWith('atk') ? this.stats.speed * 0.4 : this.stats.speed) * this.perkSpeed;
     this.px += wx * speed * dt;
     this.pz += wz * speed * dt;
-    const resolved = collide(this.px, this.pz, 0.42, this.world.obstacles);
+    const resolved = this.resolveMove(this.px, this.pz);
     this.px = resolved.x; this.pz = resolved.z;
     if (!this.lockId) this.pyaw = Math.atan2(wx, wz);
   }
@@ -417,7 +521,7 @@ export class Game {
     if (this.action === 'dodge') {
       this.px += Math.sin(this.pyaw) * 11 * dt;
       this.pz += Math.cos(this.pyaw) * 11 * dt;
-      const r = collide(this.px, this.pz, 0.42, this.world.obstacles);
+      const r = this.resolveMove(this.px, this.pz);
       this.px = r.x; this.pz = r.z;
       this.afterT += dt;
       if (this.afterT > 0.05) { this.vfx.afterimage(this.heroine.root); this.afterT = 0; }
@@ -471,11 +575,12 @@ export class Game {
     this.stamina -= this.stats.dodgeCost;
     this.stamDelay = 0.35;
     this.audio.dodge();
+    if (this.perkDodgeHeal) this.hp = Math.min(this.stats.maxHp, this.hp + 6);
   }
 
   private beginSkill(): void {
     this.action = 'skill'; this.actionT = 0;
-    this.skillCd = this.stats.cycloneCd;
+    this.skillCd = this.stats.cycloneCd * this.perkCd;
     this.stamina -= 24; this.stamDelay = 0.4;
     this.audio.skill();
   }
@@ -484,7 +589,7 @@ export class Game {
 
   private resolvePlayerHit(heavy: boolean): void {
     const comboMul = 1 + (this.skills.combo ?? 0) * 0.08;
-    let dmg = heavy ? (26 + this.stats.atk) * this.stats.heavyMul : (10 + this.combo * 3 + this.stats.atk * 0.6) * comboMul;
+    let dmg = (heavy ? (26 + this.stats.atk) * this.stats.heavyMul : (10 + this.combo * 3 + this.stats.atk * 0.6) * comboMul) * this.perkBlade * (1 + this.stats.comboBonus * 0.02);
     const crit = Math.random() < this.stats.crit;
     if (crit) dmg *= this.stats.critDmg;
     const range = heavy ? 2.6 : 2.15;
@@ -502,7 +607,9 @@ export class Game {
       this.hitstop = heavy ? 0.08 : 0.045;
       this.cam.addTrauma(heavy ? 0.32 : 0.16);
       this.audio.hit();
-      if (this.stats.lifesteal > 0) this.hp = Math.min(this.stats.maxHp, this.hp + dmg * this.stats.lifesteal);
+      const leech = this.stats.lifesteal + this.perkLeech;
+      if (leech > 0) this.hp = Math.min(this.stats.maxHp, this.hp + dmg * leech);
+      if (crit && this.perkFrost) this.resolveAoe(2.4, 8 + this.stats.atk * 0.3, false);
     }
   }
 
@@ -514,9 +621,11 @@ export class Game {
   }
 
   private hurtFoe(f: Foe, dmg: number, heavy: boolean): void {
-    if (f.kind === 'shield' && !heavy) {
+    if (f.kind === 'shield' && !heavy && this.stats.pierce <= 0) {
       const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
       if (facing < 0.9) dmg *= 0.25;
+    } else if (f.kind === 'shield' && this.stats.pierce > 0) {
+      dmg *= 1 + this.stats.pierce * 0.04;
     }
     f.hp -= dmg;
     this.lunar = Math.min(100, this.lunar + (heavy ? 14 : 8) * this.stats.charge);
@@ -530,10 +639,11 @@ export class Game {
     f.alive = false; f.hp = 0; f.root.visible = false;
     this.clearTelegraph(f);
     if (this.lockId === f.id) this.lockId = null;
-    this.gainXp(f.xp);
-    this.gold += f.gold;
+    this.gainXp(Math.round(f.xp * this.scale.xp));
+    this.gold += Math.round(f.gold * this.scale.gold);
+    if (this.endless) this.score += Math.round(20 + f.maxHp);
     if (f.region === 'forest' && !isBoss(f.kind)) this.forestKills++;
-    if (Math.random() < (isBoss(f.kind) ? 1 : 0.35)) this.spawnDrop(f.x, f.z, rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, isBoss(f.kind) ? 0.3 : 0));
+    if (Math.random() < (isBoss(f.kind) ? 1 : 0.35 * this.scale.loot)) this.spawnDrop(f.x, f.z, rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, (isBoss(f.kind) ? 0.3 : 0) + (this.scale.loot - 1) * 0.2, this.ngPlus));
     if (Math.random() < 0.25) this.shards += 1;
     if (f.kind === 'boss1') this.lightTower(2, '冰湖灯塔重燃');
     if (f.kind === 'boss2') this.lightTower(3, '林间灯塔重燃');
@@ -570,11 +680,14 @@ export class Game {
       f.stateT += dt;
       const dx = this.px - f.x, dz = this.pz - f.z;
       const dist = Math.hypot(dx, dz) || 0.001;
-      const home = regionAt(f.x, f.z);
-      if (this.region !== home && !isBoss(f.kind) && f.kind !== 'wisp') continue;
+      const home = f.region === 'dungeon' || f.region === 'endless' ? f.region : regionAt(f.x, f.z);
+      const here = this.inDungeon ? 'dungeon' : this.endless ? 'endless' : this.region;
+      if (this.endless && f.region !== 'endless') continue;
+      if (here !== home && !isBoss(f.kind) && f.kind !== 'wisp') continue;
       if (dist > 22 && !isBoss(f.kind)) continue;
       f.yaw = Math.atan2(dx, dz);
       if (f.kind === 'owl') f.root.position.y = 0.4 + Math.sin(this.time * 3 + f.x) * 0.2;
+      if (isBoss(f.kind)) f.cooldown = Math.max(0, f.cooldown - dt * Math.max(0, 1 / this.scale.bossCd - 1));
       if (f.state === 'stagger') {
         if (f.stateT > 0.35) { f.state = 'idle'; f.stateT = 0; }
         continue;
@@ -590,7 +703,7 @@ export class Game {
       else if (f.kind === 'boss2') this.tickBoss2(f, dist, dx, dz, dt);
       else if (f.kind === 'boss3') this.tickBoss3(f, dist, dx, dz, dt);
       if (f.kind !== 'owl') {
-        const r = collide(f.x, f.z, f.radius, this.world.obstacles);
+        const r = f.region === 'dungeon' && this.dungeon ? clampDungeon(this.dungeon, f.x, f.z) : collide(f.x, f.z, f.radius, this.world.obstacles);
         f.x = r.x; f.z = r.z;
       }
     }
@@ -860,6 +973,14 @@ export class Game {
 
   private hurtPlayer(amount: number): void {
     if (this.iframe > 0 || this.mode !== 'play') return;
+    amount *= this.scale.dmg;
+    if (this.shield > 0) {
+      const soak = Math.min(this.shield, amount);
+      this.shield -= soak;
+      amount -= soak;
+    }
+    amount *= Math.max(0.7, 1 - this.stats.ward * 0.02);
+    if (amount <= 0) return;
     this.hp -= amount;
     this.iframe = 0.45;
     this.audio.hurt();
@@ -887,10 +1008,34 @@ export class Game {
         return;
       }
     }
-    if (dist2(this.px, this.pz, 112, 188) < 64) {
-      this.mode = 'dialogue';
-      this.ui.setDialogue('封印之门', '门后的霜雾仍在回旋。更深的随机神殿尚未开启，先记下这座门的位置。');
-      this.ui.setMode('dialogue');
+    if (!this.inDungeon && dist2(this.px, this.pz, 112, 188) < 64) {
+      if (!this.dungeonUnlocked) {
+        this.mode = 'dialogue';
+        this.ui.setDialogue('封印之门', '门后的霜雾仍在回旋。踏入沉没神殿后，封印会为你打开。');
+        this.ui.setMode('dialogue');
+        return;
+      }
+      this.mode = 'dungeon';
+      this.ui.setDungeonSeed(this.lastSeed);
+      this.ui.setMode('dungeon');
+      return;
+    }
+    if (this.inDungeon && this.dungeon) {
+      if (!this.chestOpened && dist2(this.px, this.pz, this.dungeon.chest.x, this.dungeon.chest.z) < 9) {
+        this.openChest();
+        return;
+      }
+      if (dist2(this.px, this.pz, this.dungeon.exit.x, this.dungeon.exit.z) < 9) {
+        this.leaveDungeon();
+        return;
+      }
+    }
+    if (!this.inDungeon && dist2(this.px, this.pz, 10, 246) < 16) {
+      this.endlessUnlocked = true;
+      this.ui.setEndlessText(`当前难度 ${DIFFICULTY_NAME[this.difficulty]}。波次越高，敌人越多。每五波会出现精英。`);
+      this.ui.renderBoard(loadLeaderboard());
+      this.mode = 'endless';
+      this.ui.setMode('endless');
     }
   }
 
@@ -905,7 +1050,11 @@ export class Game {
       const text = this.quest === 1 || this.quest === 2
         ? '月蚀吞掉了群岛的灯火。先点亮营地灯塔，再去冰湖寻找霜穹。'
         : '灯塔一盏盏亮起来了。把散落的月羽也带回来吧，银月需要它们。';
-      this.ui.setDialogue('营地长老·苏澜', text);
+      this.ui.setDialogue('营地长老·苏澜', `${text} 当前难度：${DIFFICULTY_NAME[this.difficulty]}${this.ngPlus ? ` · 新周目+${this.ngPlus}` : ''}。`, [
+        { id: 'diff-relaxed', label: '轻松' },
+        { id: 'diff-normal', label: '普通' },
+        { id: 'diff-eclipse', label: '月蚀' },
+      ]);
     } else if (id === 'glenn') {
       this.ui.setDialogue('铁匠·格林', '把武器或护符交给我，我能用金币和碎片把它打得更亮。', [{ id: 'forge', label: '打开锻造' }]);
     } else if (id === 'luna') {
@@ -1070,30 +1219,324 @@ export class Game {
     }
   }
 
+  private resolveMove(x: number, z: number): { x: number; z: number } {
+    if (this.inDungeon && this.dungeon) return clampDungeon(this.dungeon, x, z);
+    return collide(x, z, 0.42, this.world.obstacles);
+  }
+
+  private scaleFoe(f: Foe): void {
+    f.maxHp = Math.round(f.maxHp * this.scale.hp);
+    f.hp = f.maxHp;
+    f.gold = Math.round(f.gold * this.scale.gold);
+    f.xp = Math.round(f.xp * this.scale.xp);
+  }
+
+  private applyDifficulty(d: string): void {
+    const next: Difficulty = d === 'relaxed' || d === 'eclipse' ? d : 'normal';
+    this.difficulty = next;
+    this.scale = scaleFor(this.difficulty, this.ngPlus);
+    this.ui.setDifficultyValue(this.difficulty);
+    if (this.mode === 'diff' || this.ui.mode === 'diff') {
+      if (this.pendingNg) this.beginNgPlusRun();
+      else this.resetRun();
+      this.pendingNg = false;
+      this.enterPlay();
+      this.persist();
+      return;
+    }
+    this.persist();
+  }
+
+  private startNgPlus(): void {
+    if (!this.cleared && !loadSave()?.cleared) return;
+    this.pendingNg = true;
+    this.mode = 'diff';
+    this.ui.setMode('diff');
+  }
+
+  private beginNgPlusRun(): void {
+    const keep = {
+      level: this.level, xp: this.xp, gold: this.gold, skillPoints: this.skillPoints, skills: { ...this.skills },
+      bag: [...this.bag], weapon: this.weapon, amulet: this.amulet, potions: this.potions, shards: this.shards,
+      feathers: [...this.feathers], ngPlus: this.ngPlus + 1,
+    };
+    this.resetRun();
+    this.level = keep.level; this.xp = keep.xp; this.gold = keep.gold;
+    this.skillPoints = keep.skillPoints; this.skills = keep.skills;
+    this.bag = keep.bag; this.weapon = keep.weapon; this.amulet = keep.amulet;
+    this.potions = keep.potions; this.shards = keep.shards; this.feathers = keep.feathers;
+    this.ngPlus = keep.ngPlus;
+    this.cleared = true;
+    this.scale = scaleFor(this.difficulty, this.ngPlus);
+    this.refreshStats();
+    this.hp = this.stats.maxHp;
+    for (const f of this.world.feathers) {
+      f.taken = this.feathers.includes(f.id);
+      f.mesh.visible = !f.taken;
+    }
+    this.banner = `新周目+${this.ngPlus}`;
+    this.bannerT = 2.4;
+  }
+
+  private enterDungeon(seed: string): void {
+    const use = seed || randomSeedString();
+    if (this.dungeonScene) this.scene.remove(this.dungeonScene.group);
+    this.clearDungeonFoes();
+    const plan = generateDungeon(use, hashSeed(use));
+    this.dungeon = plan;
+    this.dungeonScene = buildDungeonScene(plan);
+    this.scene.add(this.dungeonScene.group);
+    this.world.group.visible = false;
+    this.inDungeon = true;
+    this.region = 'dungeon';
+    this.chestOpened = false;
+    this.lastSeed = use;
+    this.px = plan.start.x;
+    this.pz = plan.start.z;
+    this.render.camera.position.set(this.px, 4.2, this.pz - 7);
+    for (const s of plan.spawns) {
+      const foe = this.makeSpawn(s.kind, s.id, s.x, s.z, 'dungeon');
+      if (s.elite) {
+        foe.name = '神殿精英守卫';
+        foe.maxHp = Math.round(foe.maxHp * 2.2);
+        foe.hp = foe.maxHp;
+        foe.xp += 80;
+        foe.gold += 40;
+      }
+      this.scene.add(foe.root);
+      this.foes.push(foe);
+    }
+    this.bestDungeonRooms = Math.max(this.bestDungeonRooms, plan.rooms.length);
+    this.banner = `地牢种子 ${use}`;
+    this.bannerT = 2.4;
+    this.enterPlay();
+    this.persist();
+  }
+
+  private makeSpawn(kind: string, id: string, x: number, z: number, region: string): Foe {
+    let foe: Foe;
+    if (kind === 'sentinel') foe = createSentinel(id, x, z, region);
+    else if (kind === 'shield') foe = createShield(id, x, z, region);
+    else if (kind === 'gargoyle') foe = createGargoyle(id, x, z, region);
+    else if (kind === 'assassin') foe = createAssassin(id, x, z, region);
+    else if (kind === 'summoner') foe = createSummoner(id, x, z, region);
+    else if (kind === 'bear') foe = createBear(id, x, z, region);
+    else if (kind === 'owl') foe = createOwl(id, x, z, region);
+    else foe = createWolf(id, x, z, region);
+    this.scaleFoe(foe);
+    return foe;
+  }
+
+  private clearDungeonFoes(): void {
+    for (const f of this.foes) {
+      if (f.region === 'dungeon' || f.region === 'endless') {
+        this.clearTelegraph(f);
+        this.scene.remove(f.root);
+      }
+    }
+    this.foes = this.foes.filter((f) => f.region !== 'dungeon' && f.region !== 'endless');
+  }
+
+  private openChest(): void {
+    if (!this.dungeon || this.chestOpened) return;
+    this.chestOpened = true;
+    if (this.dungeonScene) this.dungeonScene.chest.visible = false;
+    const rarity = Math.random() < 0.35 + this.ngPlus * 0.05 ? 'legend' : 'epic';
+    this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level + 2, 0.4, this.ngPlus, rarity));
+    this.gold += Math.round(60 * this.scale.gold);
+    this.banner = '宝箱房：获得史诗或传说装备';
+    this.bannerT = 2.2;
+    this.audio.chime();
+    this.persist();
+  }
+
+  private leaveDungeon(): void {
+    if (this.dungeon && this.chestOpened && !this.foes.some((f) => f.region === 'dungeon' && f.alive)) {
+      if (!this.clearedSeeds.includes(this.dungeon.seed)) this.clearedSeeds.push(this.dungeon.seed);
+    }
+    this.clearDungeonFoes();
+    if (this.dungeonScene) {
+      this.scene.remove(this.dungeonScene.group);
+      this.dungeonScene = null;
+    }
+    this.dungeon = null;
+    this.inDungeon = false;
+    this.world.group.visible = true;
+    this.px = 112;
+    this.pz = 184;
+    this.region = 'temple';
+    this.enterPlay();
+    this.persist();
+  }
+
+  private startEndless(): void {
+    if (this.inDungeon) this.leaveDungeon();
+    this.clearDungeonFoes();
+    this.endless = true;
+    this.wave = 0;
+    this.score = 0;
+    this.waveTime = 0;
+    this.px = 0;
+    this.pz = 250;
+    this.region = 'arena';
+    this.enterPlay();
+    this.nextWave();
+  }
+
+  private nextWave(): void {
+    this.wave += 1;
+    this.waveTime = 0;
+    const elite = this.wave % 5 === 0;
+    const count = elite ? 3 : 2 + Math.min(6, this.wave);
+    const kinds = ['wolf', 'sentinel', 'bear', 'owl', 'assassin', 'shield', 'summoner', 'gargoyle'];
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2;
+      const foe = this.makeSpawn(kinds[(this.wave + i) % kinds.length], `wave-${this.wave}-${i}`, Math.cos(ang) * 8, 262 + Math.sin(ang) * 8, 'endless');
+      this.scene.add(foe.root);
+      this.foes.push(foe);
+    }
+    if (elite) {
+      const mini = this.makeSpawn('gargoyle', `wave-elite-${this.wave}`, 0, 262, 'endless');
+      mini.name = `无尽精英 · 第${this.wave}波`;
+      mini.maxHp = Math.round(mini.maxHp * (1.6 + this.wave * 0.08));
+      mini.hp = mini.maxHp;
+      this.scene.add(mini.root);
+      this.foes.push(mini);
+    }
+    this.banner = `无尽试炼 第 ${this.wave} 波`;
+    this.bannerT = 1.8;
+    this.audio.setMode(elite ? 'boss' : 'combat');
+  }
+
+  private tickEndless(dt: number): void {
+    this.waveTime += dt;
+    if (this.shieldMax > 0) this.shield = Math.min(this.shieldMax, this.shield + 4 * dt);
+    const left = this.foes.filter((f) => f.region === 'endless' && f.alive).length;
+    if (left === 0 && this.mode === 'play') {
+      this.score += Math.round(100 + this.wave * 15);
+      this.mode = 'perk';
+      this.ui.renderPerks(rollPerks());
+      this.ui.setMode('perk');
+    }
+  }
+
+  private choosePerk(id: string): void {
+    if (id === 'blade') this.perkBlade *= 1.25;
+    if (id === 'cyclone') this.perkCd *= 0.75;
+    if (id === 'dodgeheal') this.perkDodgeHeal = true;
+    if (id === 'frostcrit') this.perkFrost = true;
+    if (id === 'stam') this.perkStam *= 1.35;
+    if (id === 'leech') this.perkLeech += 0.06;
+    if (id === 'speed') this.perkSpeed *= 1.15;
+    if (id === 'shield') { this.shieldMax += 30; this.shield = this.shieldMax; }
+    this.enterPlay();
+    this.nextWave();
+  }
+
+  private finishEndless(): void {
+    if (!this.endless) return;
+    recordEndless({
+      wave: this.wave,
+      score: this.score,
+      difficulty: DIFFICULTY_NAME[this.difficulty],
+      date: new Date().toISOString().slice(0, 10),
+      ngPlus: this.ngPlus,
+    });
+    this.clearDungeonFoes();
+    this.endless = false;
+    this.ui.renderBoard(loadLeaderboard());
+    this.banner = `无尽结束 · 第${this.wave}波 · ${this.score}分`;
+    this.bannerT = 3;
+  }
+
+  private updateFox(dt: number): void {
+    const tx = this.px - Math.sin(this.pyaw) * 1.3;
+    const tz = this.pz - Math.cos(this.pyaw) * 1.3;
+    let loot: Drop | null = null;
+    let best = 64;
+    for (const d of this.drops) {
+      const dist = dist2(this.foxX, this.foxZ, d.x, d.z);
+      if (dist < best) { best = dist; loot = d; }
+    }
+    const gx = loot ? loot.x : tx;
+    const gz = loot ? loot.z : tz;
+    this.foxX += (gx - this.foxX) * Math.min(1, dt * 4.5);
+    this.foxZ += (gz - this.foxZ) * Math.min(1, dt * 4.5);
+    if (loot && dist2(this.foxX, this.foxZ, loot.x, loot.z) < 1.2) {
+      if (loot.item) this.bag.push(loot.item);
+      this.gold += loot.gold;
+      if (loot.potion) this.potions++;
+      this.scene.remove(loot.mesh);
+      this.drops = this.drops.filter((d) => d !== loot);
+      this.audio.fox();
+      this.vfx.burst(this.foxX, 0.6, this.foxZ, 0xdce8ff, 6);
+    }
+    this.foxCd = Math.max(0, this.foxCd - dt);
+    this.foxHop = Math.max(0, this.foxHop - dt);
+    if (this.foxCd <= 0 && this.hp < this.stats.maxHp * 0.85 && this.mode === 'play') {
+      const heal = Math.round(12 + this.level * 1.5);
+      this.hp = Math.min(this.stats.maxHp, this.hp + heal);
+      this.foxCd = 18;
+      this.foxHop = 0.45;
+      this.audio.heal();
+      this.dmg.spawn(this.px, 2.1, this.pz, `+${heal}`, false, true);
+      this.vfx.burst(this.px, 1.2, this.pz, 0x8dffb0, 8);
+    }
+  }
+
+  private syncFox(): void {
+    this.fox.root.position.set(this.foxX, 0, this.foxZ);
+    this.fox.root.rotation.y = Math.atan2(this.px - this.foxX, this.pz - this.foxZ);
+    const moving = Math.hypot(this.px - this.foxX, this.pz - this.foxZ) > 1.6;
+    animateFox(this.fox, this.time, moving, this.foxHop > 0 ? 1 - this.foxHop / 0.45 : 0);
+    this.world.group.visible = !this.inDungeon;
+    for (const f of this.foes) {
+      if (this.inDungeon) f.root.visible = f.alive && f.region === 'dungeon';
+      else if (this.endless) f.root.visible = f.alive && f.region === 'endless';
+    }
+  }
+
+  private runInfo(): string {
+    const bits = [DIFFICULTY_NAME[this.difficulty]];
+    if (this.ngPlus) bits.push(`NG+${this.ngPlus}`);
+    if (this.inDungeon && this.dungeon) bits.push(`种子 ${this.dungeon.seed} · 第${this.dungeon.floor}层`);
+    if (this.endless) {
+      const left = this.foes.filter((f) => f.region === 'endless' && f.alive).length;
+      bits.push(`波次 ${this.wave} · 剩余 ${left} · 分数 ${this.score} · ${this.waveTime.toFixed(0)}秒`);
+    }
+    return bits.join(' · ');
+  }
+
   private revive(): void {
     this.hp = this.stats.maxHp;
     this.stamina = this.stats.maxStam;
+    if (this.endless) this.finishEndless();
+    if (this.inDungeon) this.leaveDungeon();
     this.px = 0; this.pz = 4;
     this.enterPlay();
   }
 
   private drawUi(): void {
     const lock = this.lockTarget();
-    const boss = this.foes.find((f) => isBoss(f.kind) && f.alive && regionAt(f.x, f.z) === this.region);
+    const boss = this.foes.find((f) => (isBoss(f.kind) || f.id.startsWith('dung-elite') || f.id.startsWith('wave-elite')) && f.alive && Math.hypot(f.x - this.px, f.z - this.pz) < 20 && (this.inDungeon ? f.region === 'dungeon' : this.endless ? f.region === 'endless' : regionAt(f.x, f.z) === this.region));
     let prompt = '';
     if (this.mode === 'play') {
       const npc = NPCS.find((n) => dist2(this.px, this.pz, n.x, n.z) < 36);
       const lh = this.world.lights.find((l) => dist2(this.px, this.pz, l.x, l.z) < 64);
       if (npc) prompt = `F 与${npc.name}交谈`;
       else if (lh) prompt = 'F 使用灯塔传送 / 记录进度';
-      else if (dist2(this.px, this.pz, 112, 188) < 64) prompt = 'F 查看封印之门';
+      else if (this.inDungeon && this.dungeon && !this.chestOpened && dist2(this.px, this.pz, this.dungeon.chest.x, this.dungeon.chest.z) < 9) prompt = 'F 打开宝箱';
+      else if (this.inDungeon && this.dungeon && dist2(this.px, this.pz, this.dungeon.exit.x, this.dungeon.exit.z) < 9) prompt = 'F 离开地牢';
+      else if (!this.inDungeon && dist2(this.px, this.pz, 112, 188) < 64) prompt = this.dungeonUnlocked ? 'F 进入随机地牢' : 'F 查看封印之门';
+      else if (!this.inDungeon && dist2(this.px, this.pz, 10, 246) < 16) prompt = 'F 挑战无尽试炼';
     }
     this.ui.updateHud({
       hp: this.hp, maxHp: this.stats.maxHp, stamina: (this.stamina / this.stats.maxStam) * 100, lunar: this.lunar,
-      skillCd: this.skillCd, region: REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
+      skillCd: this.skillCd, region: this.inDungeon ? '沉没神殿地牢' : REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
       bossHp: boss?.hp ?? 0, bossMax: boss?.maxHp ?? 1, bossName: boss?.name ?? '', bossVisible: Boolean(boss),
       prompt, lockName: lock?.name ?? '', objective: this.ui.questText(Math.min(this.quest, 8)),
       level: this.level, gold: this.gold, potions: this.potions, feathers: this.feathers.length,
+      runInfo: this.runInfo(),
     });
     this.ui.drawMinimap(
       { x: this.px, z: this.pz, yaw: this.pyaw },
@@ -1110,6 +1553,6 @@ export class Game {
 declare global {
   interface Window {
     __ready?: boolean;
-    __app?: { renderer: THREE.WebGLRenderer };
+    __app?: { renderer: THREE.WebGLRenderer; debug?: Record<string, unknown> };
   }
 }

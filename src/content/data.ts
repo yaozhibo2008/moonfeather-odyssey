@@ -1,7 +1,7 @@
-export type RegionId = 'camp' | 'lake' | 'forest' | 'temple' | 'arena';
+export type RegionId = 'camp' | 'lake' | 'forest' | 'temple' | 'arena' | 'dungeon';
 export type Rarity = 'common' | 'fine' | 'epic' | 'legend';
 export type Slot = 'weapon' | 'amulet';
-export type AffixKey = 'atk' | 'crit' | 'critDmg' | 'stam' | 'cdr' | 'lifesteal' | 'speed';
+export type AffixKey = 'atk' | 'crit' | 'critDmg' | 'stam' | 'cdr' | 'lifesteal' | 'speed' | 'pierce' | 'combo' | 'ward';
 
 export const REGION_NAME: Record<RegionId, string> = {
   camp: '雪原营地',
@@ -9,6 +9,7 @@ export const REGION_NAME: Record<RegionId, string> = {
   forest: '羽毛森林',
   temple: '沉没神殿',
   arena: '月蚀竞技场',
+  dungeon: '沉没神殿地牢',
 };
 
 export const LIGHTHOUSES: { id: number; region: RegionId; x: number; z: number; name: string }[] = [
@@ -108,6 +109,9 @@ export const AFFIX_NAME: Record<AffixKey, string> = {
   cdr: '冷却缩减',
   lifesteal: '吸血',
   speed: '移速',
+  pierce: '月蚀穿透',
+  combo: '星辉连击',
+  ward: '不屈月护',
 };
 
 export function regionAt(x: number, z: number): RegionId {

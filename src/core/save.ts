@@ -1,9 +1,10 @@
 import type { Item } from '../progress/inventory';
+import type { Difficulty } from '../progress/difficulty';
 
 export const SAVE_KEY = 'moonfeather_odyssey_save_v1';
 
 export interface SaveData {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   x: number;
   z: number;
   yaw: number;
@@ -31,6 +32,13 @@ export interface SaveData {
   deadIds?: string[];
   cleared?: boolean;
   forestKills?: number;
+  difficulty?: Difficulty;
+  ngPlus?: number;
+  dungeonUnlocked?: boolean;
+  endlessUnlocked?: boolean;
+  lastSeed?: string;
+  bestDungeonRooms?: number;
+  clearedSeeds?: string[];
 }
 
 export function hasSave(): boolean {
@@ -42,7 +50,7 @@ export function loadSave(): SaveData | null {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
     const data = JSON.parse(raw) as SaveData;
-    if (data.version !== 1 && data.version !== 2) return null;
+    if (data.version !== 1 && data.version !== 2 && data.version !== 3) return null;
     return migrate(data);
   } catch {
     return null;
@@ -60,9 +68,10 @@ export function migrate(data: SaveData): SaveData {
     const id = `wolf-${i + 1}`;
     if (dead && !deadIds.includes(id)) deadIds.push(id);
   });
+  const difficulty: Difficulty = data.difficulty === 'relaxed' || data.difficulty === 'eclipse' ? data.difficulty : 'normal';
   return {
     ...data,
-    version: 2,
+    version: 3,
     level: data.level ?? 1,
     xp: data.xp ?? 0,
     gold: data.gold ?? 20,
@@ -79,11 +88,18 @@ export function migrate(data: SaveData): SaveData {
     deadIds,
     cleared: data.cleared ?? false,
     forestKills: data.forestKills ?? 0,
+    difficulty,
+    ngPlus: data.ngPlus ?? 0,
+    dungeonUnlocked: data.dungeonUnlocked ?? Boolean(lights[3]),
+    endlessUnlocked: data.endlessUnlocked ?? Boolean(lights[4]),
+    lastSeed: data.lastSeed ?? '',
+    bestDungeonRooms: data.bestDungeonRooms ?? 0,
+    clearedSeeds: data.clearedSeeds ?? [],
   };
 }
 
 export function writeSave(data: SaveData): void {
-  localStorage.setItem(SAVE_KEY, JSON.stringify({ ...data, version: 2 }));
+  localStorage.setItem(SAVE_KEY, JSON.stringify({ ...data, version: 3 }));
 }
 
 export function clearSave(): void {

@@ -254,6 +254,17 @@ export function buildWorld(scene: THREE.Scene): WorldRefs {
     group.add(g);
   }
 
+  const obelisk = new THREE.Group();
+  obelisk.position.set(10, 0, 246);
+  obelisk.name = 'obelisk';
+  const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.7, 3.4, 0.7), stoneMat(0x3a3048));
+  shaft.position.y = 1.7;
+  const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.38, 0), new THREE.MeshStandardMaterial({ color: 0xffb0c8, emissive: 0xff6a88, emissiveIntensity: 1.2 }));
+  gem.position.y = 3.6;
+  obelisk.add(shaft, gem);
+  group.add(obelisk);
+  obstacles.push({ x: 10, z: 246, r: 0.8 });
+
   scene.add(group);
   return { group, obstacles, lights, feathers, portal };
 }
@@ -291,6 +302,7 @@ export function collide(x: number, z: number, r: number, obstacles: Obstacle[]):
 }
 
 export function biomeFog(region: RegionId): { color: number; density: number } {
+  if (region === 'dungeon') return { color: 0x101624, density: 0.034 };
   if (region === 'lake') return { color: 0x1a3048, density: 0.02 };
   if (region === 'forest') return { color: 0x1a2830, density: 0.028 };
   if (region === 'temple') return { color: 0x1c2438, density: 0.03 };

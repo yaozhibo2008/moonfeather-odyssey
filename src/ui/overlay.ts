@@ -2,7 +2,7 @@ import type { Settings } from '../core/settings';
 import { QUESTS, SKILLS } from '../content/data';
 import { describeItem, sellValue, type Item } from '../progress/inventory';
 
-export type UiMode = 'title' | 'play' | 'pause' | 'settings' | 'help' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory';
+export type UiMode = 'title' | 'play' | 'pause' | 'settings' | 'help' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board';
 
 export interface HudState {
   hp: number;
@@ -25,6 +25,7 @@ export interface HudState {
   gold: number;
   potions: number;
   feathers: number;
+  runInfo: string;
 }
 
 export class Overlay {
@@ -46,6 +47,12 @@ export class Overlay {
   onForge?: (slot: 'weapon' | 'amulet') => void;
   onTravel?: (id: number) => void;
   onVictoryClose?: () => void;
+  onNgPlus?: () => void;
+  onDifficulty?: (d: string) => void;
+  onDungeonStart?: (seed: string) => void;
+  onPerk?: (id: string) => void;
+  onEndlessStart?: () => void;
+  cleared = false;
   settings: Settings;
   hasSave = false;
 
@@ -59,7 +66,7 @@ export class Overlay {
   setMode(mode: UiMode): void {
     this.mode = mode;
     this.root.dataset.mode = mode;
-    for (const id of ['title', 'pause', 'settings', 'help', 'dialogue', 'dead', 'bag', 'skills', 'shop', 'forge', 'travel', 'victory']) {
+    for (const id of ['title', 'pause', 'settings', 'help', 'dialogue', 'dead', 'bag', 'skills', 'shop', 'forge', 'travel', 'victory', 'diff', 'dungeon', 'perk', 'endless', 'board']) {
       this.el(`#${id}`).hidden = mode !== id;
     }
     const hud = this.el('#hud');
@@ -67,6 +74,7 @@ export class Overlay {
     const coarse = matchMedia('(pointer: coarse)').matches || innerWidth < 900;
     this.el('#touch').hidden = !(mode === 'play' && coarse);
     (this.el('#btn-continue') as HTMLButtonElement).disabled = !this.hasSave;
+    this.el('#btn-ng').hidden = !this.cleared;
   }
 
   setDialogue(name: string, text: string, actions: { id: string; label: string }[] = []): void {
@@ -105,6 +113,9 @@ export class Overlay {
     (this.el('#boss-fill') as HTMLElement).style.width = `${(h.bossHp / Math.max(1, h.bossMax)) * 100}%`;
     this.el('#skill-cd').textContent = h.skillCd > 0 ? h.skillCd.toFixed(1) : 'Q';
     this.el('#meta').textContent = `Lv.${h.level}  金${h.gold}  药${h.potions}  羽${h.feathers}/30`;
+    const run = this.el('#runinfo');
+    run.textContent = h.runInfo;
+    run.hidden = !h.runInfo;
   }
 
   renderBag(bag: Item[], weapon: Item | null, amulet: Item | null): void {
@@ -236,6 +247,7 @@ export class Overlay {
           <div class="meter stamina"><span>体力</span><i><em id="st-fill"></em></i></div>
           <div class="meter lunar"><span>月辉</span><i><em id="ln-fill"></em></i></div>
           <div id="meta">Lv.1</div>
+          <div id="runinfo" hidden></div>
           <div id="objective">与苏澜对话</div>
         </div>
         <div class="hud-tr">
@@ -260,6 +272,7 @@ export class Overlay {
           <div class="menu-col">
             <button type="button" id="btn-continue">继续游戏</button>
             <button type="button" id="btn-new">新游戏</button>
+            <button type="button" id="btn-ng" hidden>新周目+</button>
             <button type="button" id="btn-settings">设置</button>
             <button type="button" id="btn-help">操作说明</button>
           </div>
@@ -288,6 +301,13 @@ export class Overlay {
           <label>音乐 <input type="range" id="set-music" min="0" max="1" step="0.01" /></label>
           <label>音效 <input type="range" id="set-sfx" min="0" max="1" step="0.01" /></label>
           <label class="row"><input type="checkbox" id="set-shake" /> 屏幕震动</label>
+          <label>难度
+            <select id="set-diff">
+              <option value="relaxed">轻松</option>
+              <option value="normal">普通</option>
+              <option value="eclipse">月蚀</option>
+            </select>
+          </label>
           <button type="button" id="btn-settings-back">返回</button>
         </div>
       </div>
@@ -359,6 +379,48 @@ export class Overlay {
           <h2>银月重明</h2>
           <p id="victory-text"></p>
           <button type="button" id="btn-victory">继续漫游</button>
+          <button type="button" id="btn-victory-ng">开启新周目+</button>
+        </div>
+      </div>
+      <div id="diff" hidden>
+        <div class="panel">
+          <h2>选择难度</h2>
+          <button type="button" data-diff="relaxed">轻松 · 敌人更弱，收益略低</button>
+          <button type="button" data-diff="normal">普通 · 标准旅程</button>
+          <button type="button" data-diff="eclipse">月蚀 · 敌人更强，掉落更好</button>
+          <button type="button" class="btn-close">返回</button>
+        </div>
+      </div>
+      <div id="dungeon" hidden>
+        <div class="panel">
+          <h2>沉没神殿地牢</h2>
+          <p>同一串种子会生成同一座地牢。可随机，也可自己填写。</p>
+          <label>种子 <input id="dungeon-seed" type="text" maxlength="32" /></label>
+          <button type="button" id="btn-dungeon-random">随机种子并进入</button>
+          <button type="button" id="btn-dungeon-go">使用此种子进入</button>
+          <button type="button" class="btn-close">离开</button>
+        </div>
+      </div>
+      <div id="perk" hidden>
+        <div class="panel">
+          <h2>波间强化</h2>
+          <div id="perk-list" class="perk-row"></div>
+        </div>
+      </div>
+      <div id="endless" hidden>
+        <div class="panel">
+          <h2>无尽试炼</h2>
+          <p id="endless-text"></p>
+          <button type="button" id="btn-endless-go">开始试炼</button>
+          <button type="button" id="btn-board">最高纪录</button>
+          <button type="button" class="btn-close">离开</button>
+        </div>
+      </div>
+      <div id="board" hidden>
+        <div class="panel wide">
+          <h2>无尽最高纪录</h2>
+          <div id="board-list"></div>
+          <button type="button" class="btn-close">关闭</button>
         </div>
       </div>
       <div id="touch" hidden>
@@ -382,7 +444,16 @@ export class Overlay {
   private bind(): void {
     const click = (id: string, fn: () => void) => this.el(id).addEventListener('click', fn);
     click('#btn-continue', () => this.onContinue?.());
-    click('#btn-new', () => this.onNew?.());
+    click('#btn-new', () => this.setMode('diff'));
+    click('#btn-ng', () => this.onNgPlus?.());
+    click('#btn-victory-ng', () => this.onNgPlus?.());
+    click('#btn-dungeon-random', () => this.onDungeonStart?.(''));
+    click('#btn-dungeon-go', () => this.onDungeonStart?.((this.el('#dungeon-seed') as HTMLInputElement).value.trim()));
+    click('#btn-endless-go', () => this.onEndlessStart?.());
+    click('#btn-board', () => this.setMode('board'));
+    this.root.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((b) => {
+      b.addEventListener('click', () => this.onDifficulty?.(b.dataset.diff ?? 'normal'));
+    });
     click('#btn-settings', () => {
       this.settingsFrom = 'title';
       this.syncSettingsForm();
@@ -417,6 +488,9 @@ export class Overlay {
       if (t.dataset.dlg === 'shop') this.setMode('shop');
       if (t.dataset.dlg === 'forge') this.setMode('forge');
       if (t.dataset.dlg === 'travel') this.setMode('travel');
+      if (t.dataset.dlg === 'diff-relaxed') this.onDifficulty?.('relaxed');
+      if (t.dataset.dlg === 'diff-normal') this.onDifficulty?.('normal');
+      if (t.dataset.dlg === 'diff-eclipse') this.onDifficulty?.('eclipse');
     });
 
     const q = this.el('#set-quality') as HTMLSelectElement;
@@ -424,6 +498,7 @@ export class Overlay {
     const music = this.el('#set-music') as HTMLInputElement;
     const sfx = this.el('#set-sfx') as HTMLInputElement;
     const shake = this.el('#set-shake') as HTMLInputElement;
+    const diff = this.el('#set-diff') as HTMLSelectElement;
     const emit = () => {
       this.settings = {
         quality: q.value as Settings['quality'],
@@ -433,7 +508,9 @@ export class Overlay {
         shake: shake.checked,
       };
       this.onSettings?.(this.settings);
+      this.onDifficulty?.(diff.value);
     };
+    diff.addEventListener('change', emit);
     q.addEventListener('change', emit);
     fps.addEventListener('change', emit);
     music.addEventListener('input', emit);
@@ -447,5 +524,36 @@ export class Overlay {
     (this.el('#set-music') as HTMLInputElement).value = String(this.settings.music);
     (this.el('#set-sfx') as HTMLInputElement).value = String(this.settings.sfx);
     (this.el('#set-shake') as HTMLInputElement).checked = this.settings.shake;
+  }
+
+  setDifficultyValue(value: string): void {
+    (this.el('#set-diff') as HTMLSelectElement).value = value;
+  }
+
+  renderPerks(perks: { id: string; name: string; desc: string }[]): void {
+    const list = this.el('#perk-list');
+    list.innerHTML = '';
+    for (const p of perks) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `${p.name} · ${p.desc}`;
+      b.onclick = () => this.onPerk?.(p.id);
+      list.appendChild(b);
+    }
+  }
+
+  renderBoard(rows: { wave: number; score: number; difficulty: string; date: string }[]): void {
+    const list = this.el('#board-list');
+    list.innerHTML = rows.length
+      ? rows.map((r, i) => `<div class="item-row"><span>${i + 1}. 第${r.wave}波 · ${r.score}分 · ${r.difficulty} · ${r.date}</span></div>`).join('')
+      : '<p>还没有纪录。</p>';
+  }
+
+  setEndlessText(text: string): void {
+    this.el('#endless-text').textContent = text;
+  }
+
+  setDungeonSeed(seed: string): void {
+    (this.el('#dungeon-seed') as HTMLInputElement).value = seed;
   }
 }

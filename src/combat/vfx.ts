@@ -115,9 +115,9 @@ export class DamageLayer {
     this.root = root;
   }
 
-  spawn(x: number, y: number, z: number, text: string, crit = false): void {
+  spawn(x: number, y: number, z: number, text: string, crit = false, heal = false): void {
     const el = document.createElement('div');
-    el.className = crit ? 'dmg crit' : 'dmg';
+    el.className = heal ? 'dmg heal' : crit ? 'dmg crit' : 'dmg';
     el.textContent = text;
     this.root.appendChild(el);
     this.items.push({ el, life: 0.8, x, y, z });

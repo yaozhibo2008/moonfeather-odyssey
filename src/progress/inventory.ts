@@ -24,11 +24,12 @@ const PREFIX: Record<Rarity, string[]> = {
 
 let seq = 1;
 
-export function rollItem(slot: Slot, itemLevel: number, luck = 0): Item {
+export function rollItem(slot: Slot, itemLevel: number, luck = 0, ngPlus = 0, force?: Rarity): Item {
   const r = Math.random() + luck;
-  const rarity: Rarity = r > 0.96 ? 'legend' : r > 0.82 ? 'epic' : r > 0.55 ? 'fine' : 'common';
+  const rarity: Rarity = force ?? (r > 0.96 ? 'legend' : r > 0.82 ? 'epic' : r > 0.55 ? 'fine' : 'common');
   const count = rarity === 'legend' ? 4 : rarity === 'epic' ? 3 : rarity === 'fine' ? 2 : 1;
   const keys: AffixKey[] = ['atk', 'crit', 'critDmg', 'stam', 'cdr', 'lifesteal', 'speed'];
+  if (ngPlus > 0) keys.push('pierce', 'combo', 'ward');
   const affixes: Affix[] = [];
   for (let i = 0; i < count; i++) {
     const key = keys[Math.floor(Math.random() * keys.length)];
