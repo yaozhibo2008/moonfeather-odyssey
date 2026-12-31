@@ -622,7 +622,7 @@ export class Overlay {
         </div>
       </div>
       <div id="touch" hidden>
-        <div id="stick"><i id="knob"></i></div>
+        <div id="stick-zone"><div id="stick"><i id="knob"></i></div></div>
         <div class="touch-look" id="lookzone"></div>
         <div class="touch-actions">
           <button type="button" data-act="lock">锁定</button>
@@ -632,7 +632,7 @@ export class Overlay {
           <button type="button" data-act="dodge">闪避</button>
           <button type="button" data-act="heavy">重击</button>
           <button type="button" data-act="light" class="atk">攻击</button>
-          <button type="button" data-act="bag">背包</button>
+          <button type="button" data-act="bag" class="touch-menu">背包</button>
           <button type="button" data-act="potion">喝药</button>
         </div>
       </div>

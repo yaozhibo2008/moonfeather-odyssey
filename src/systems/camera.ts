@@ -112,7 +112,7 @@ export class CameraRig {
     camera.lookAt(this.look);
 
     const aspect = camera.aspect;
-    const targetFov = (aspect < 0.8 ? 62 : 50) + (frame?.fovBoost ?? 0);
+    const targetFov = (aspect < 0.8 ? 68 : aspect < 1.15 ? 56 : 50) + (frame?.fovBoost ?? 0);
     camera.fov = damp(camera.fov, targetFov, 7, dt);
     camera.updateProjectionMatrix();
   }

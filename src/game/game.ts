@@ -197,10 +197,14 @@ export class Game {
     this.bindTouch();
     this.ui.setMode('title');
     this.cam.yaw = 0.4;
-    window.addEventListener('resize', () => {
+    const onViewportChange = () => {
       this.render.resize();
+      this.resetTouchControls();
       this.ui.setMode(this.ui.mode);
-    });
+    };
+    window.addEventListener('resize', onViewportChange);
+    window.addEventListener('orientationchange', onViewportChange);
+    window.addEventListener('blur', () => this.resetTouchControls());
     window.addEventListener('pointerdown', () => this.audio.unlock());
     window.addEventListener('keydown', () => this.audio.unlock(), { once: true });
   }
@@ -295,6 +299,16 @@ export class Game {
         openPhoto: () => this.enterPhoto(),
         openSettings: () => { this.ui.syncSettingsForm(); this.refreshBinds(); this.ui.setMode('settings'); },
         skipIntro: () => { this.finishCutscene(); this.finishTutorial(false); },
+        touch: () => ({
+          stickX: this.input.stickX,
+          stickZ: this.input.stickZ,
+          moveX: this.input.intents.moveX,
+          moveZ: this.input.intents.moveZ,
+          lookId: this.input.lookId,
+          stickId: this.stickPointer,
+          yaw: this.cam.yaw,
+          mode: this.mode,
+        }),
       },
     };
   }
@@ -388,38 +402,84 @@ export class Game {
     this.ui.onVictoryClose = () => this.enterPlay();
   }
 
+  private stickPointer: number | null = null;
+
+  private shapeStick(x: number, z: number): { x: number; z: number } {
+    const mag = Math.hypot(x, z);
+    if (mag < 0.12) return { x: 0, z: 0 };
+    const t = Math.min(1, (mag - 0.12) / 0.88);
+    const curved = Math.pow(t, 1.35);
+    const scale = mag > 1 ? 1 / mag : 1;
+    return { x: x * scale * curved, z: z * scale * curved };
+  }
+
+  private resetTouchControls(): void {
+    this.stickPointer = null;
+    this.input.resetTouch();
+    const knob = this.ui.root.querySelector('#knob') as HTMLElement | null;
+    if (knob) knob.style.transform = '';
+    this.ui.root.querySelectorAll('.touch-actions button.pressed, #stick.pressed').forEach((el) => el.classList.remove('pressed'));
+  }
+
   private bindTouch(): void {
+    const zone = this.ui.root.querySelector('#stick-zone') as HTMLElement;
     const stick = this.ui.root.querySelector('#stick') as HTMLElement;
     const knob = this.ui.root.querySelector('#knob') as HTMLElement;
-    let sid: number | null = null;
+    const lookzone = this.ui.root.querySelector('#lookzone') as HTMLElement;
     const setStick = (e: PointerEvent) => {
       const r = stick.getBoundingClientRect();
-      let x = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
-      let z = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
-      const l = Math.hypot(x, z);
-      if (l > 1) { x /= l; z /= l; }
-      this.input.stickX = x;
-      this.input.stickZ = z;
-      knob.style.transform = `translate(${x * 28}px, ${z * 28}px)`;
+      const rawX = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
+      const rawZ = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
+      const shaped = this.shapeStick(rawX, rawZ);
+      this.input.stickX = shaped.x;
+      this.input.stickZ = shaped.z;
+      const visual = Math.min(1, Math.hypot(rawX, rawZ));
+      const nx = Math.hypot(rawX, rawZ) > 0.001 ? rawX / Math.hypot(rawX, rawZ) : 0;
+      const nz = Math.hypot(rawX, rawZ) > 0.001 ? rawZ / Math.hypot(rawX, rawZ) : 0;
+      knob.style.transform = `translate(${nx * visual * 28}px, ${nz * visual * 28}px)`;
     };
-    stick.addEventListener('pointerdown', (e) => {
-      sid = e.pointerId;
-      stick.setPointerCapture(e.pointerId);
-      setStick(e);
-    });
-    stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) setStick(e); });
-    const clear = (e: PointerEvent) => {
-      if (e.pointerId !== sid) return;
-      sid = null;
+    const clearStick = (e: PointerEvent) => {
+      if (e.pointerId !== this.stickPointer) return;
+      this.stickPointer = null;
       this.input.stickX = 0;
       this.input.stickZ = 0;
       knob.style.transform = '';
+      stick.classList.remove('pressed');
     };
-    stick.addEventListener('pointerup', clear);
-    stick.addEventListener('pointercancel', clear);
+    zone.addEventListener('pointerdown', (e) => {
+      if (this.stickPointer !== null) return;
+      e.preventDefault();
+      this.stickPointer = e.pointerId;
+      try { zone.setPointerCapture(e.pointerId); } catch { /* synthetic or already released */ }
+      stick.classList.add('pressed');
+      setStick(e);
+    });
+    zone.addEventListener('pointermove', (e) => { if (e.pointerId === this.stickPointer) setStick(e); });
+    zone.addEventListener('pointerup', clearStick);
+    zone.addEventListener('pointercancel', clearStick);
+    zone.addEventListener('lostpointercapture', clearStick);
+
+    const endLook = (e: PointerEvent) => this.input.endLook(e);
+    lookzone.addEventListener('pointerdown', (e) => {
+      if (e.pointerId === this.stickPointer) return;
+      e.preventDefault();
+      try { lookzone.setPointerCapture(e.pointerId); } catch { /* synthetic or already released */ }
+      this.input.beginLook(e);
+    });
+    lookzone.addEventListener('pointermove', (e) => this.input.moveLook(e));
+    lookzone.addEventListener('pointerup', endLook);
+    lookzone.addEventListener('pointercancel', endLook);
+    lookzone.addEventListener('lostpointercapture', endLook);
+
     this.ui.root.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
+      let pid: number | null = null;
       btn.addEventListener('pointerdown', (ev) => {
+        if (pid !== null) return;
         ev.preventDefault();
+        ev.stopPropagation();
+        pid = ev.pointerId;
+        try { btn.setPointerCapture(ev.pointerId); } catch { /* synthetic or already released */ }
+        btn.classList.add('pressed');
         this.audio.unlock();
         const act = btn.dataset.act;
         if (act === 'light') this.input.pulse('light');
@@ -432,6 +492,14 @@ export class Game {
         if (act === 'bag') this.openBag();
         if (act === 'potion') this.drink();
       });
+      const release = (ev: PointerEvent) => {
+        if (ev.pointerId !== pid) return;
+        pid = null;
+        btn.classList.remove('pressed');
+      };
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
     });
   }
 
@@ -575,6 +643,7 @@ export class Game {
     this.time += dt;
     this.fpsAcc += dt; this.fpsN++;
     if (this.fpsAcc >= 0.25) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
+    if (this.mode !== 'play' && this.mode !== 'tutorial') this.resetTouchControls();
     this.input.sampleMove();
     const i = this.input.intents;
     if (this.rebindAction) this.captureRebind();

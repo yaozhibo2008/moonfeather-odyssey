@@ -41,7 +41,7 @@ export class Input {
   stickZ = 0;
   lookTouchX = 0;
   lookTouchY = 0;
-  private lookId: number | null = null;
+  lookId: number | null = null;
   private padPrev: boolean[] = [];
   private mouseLight = false;
 
@@ -52,6 +52,10 @@ export class Input {
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('blur', this.resetTouch);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.resetTouch();
+    });
     canvas.addEventListener('wheel', (e) => {
       this.intents.zoom += e.deltaY > 0 ? 1 : -1;
     }, { passive: true });
@@ -119,6 +123,37 @@ export class Input {
     (this.intents[name] as boolean) = true;
   }
 
+  beginLook(e: PointerEvent): void {
+    if (this.lookId !== null) return;
+    this.lookId = e.pointerId;
+    this.lookTouchX = e.clientX;
+    this.lookTouchY = e.clientY;
+  }
+
+  moveLook(e: PointerEvent): void {
+    if (e.pointerId !== this.lookId) return;
+    this.intents.lookDX += e.clientX - this.lookTouchX;
+    this.intents.lookDY += e.clientY - this.lookTouchY;
+    this.lookTouchX = e.clientX;
+    this.lookTouchY = e.clientY;
+  }
+
+  endLook(e: PointerEvent): void {
+    if (e.pointerId === this.lookId) this.lookId = null;
+  }
+
+  resetTouch = (): void => {
+    this.stickX = 0;
+    this.stickZ = 0;
+    this.lookId = null;
+    this.intents.lookDX = 0;
+    this.intents.lookDY = 0;
+    this.intents.moveX = 0;
+    this.intents.moveZ = 0;
+    this.mouseLight = false;
+    this.dragging = false;
+  };
+
   private pollPad(): void {
     const pad = navigator.getGamepads?.()[0];
     this.gamepadActive = Boolean(pad);
@@ -171,11 +206,7 @@ export class Input {
 
   private onPointerDown = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') {
-      if (e.clientX > innerWidth * 0.42 && this.lookId === null) {
-        this.lookId = e.pointerId;
-        this.lookTouchX = e.clientX;
-        this.lookTouchY = e.clientY;
-      }
+      if (e.clientX > innerWidth * 0.42) this.beginLook(e);
       return;
     }
     if (e.button === 0) {
@@ -203,11 +234,8 @@ export class Input {
       this.intents.lookDY += e.movementY;
       return;
     }
-    if (e.pointerType === 'touch' && e.pointerId === this.lookId) {
-      this.intents.lookDX += e.clientX - this.lookTouchX;
-      this.intents.lookDY += e.clientY - this.lookTouchY;
-      this.lookTouchX = e.clientX;
-      this.lookTouchY = e.clientY;
+    if (e.pointerType === 'touch') {
+      this.moveLook(e);
       return;
     }
     if (this.dragging && e.pointerType !== 'touch') {
@@ -219,8 +247,8 @@ export class Input {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (e.pointerId === this.lookId) this.lookId = null;
-    if (e.button === 0) this.mouseLight = false;
-    this.dragging = false;
+    this.endLook(e);
+    if (e.pointerType !== 'touch' && e.button === 0) this.mouseLight = false;
+    if (e.pointerType !== 'touch') this.dragging = false;
   };
 }
