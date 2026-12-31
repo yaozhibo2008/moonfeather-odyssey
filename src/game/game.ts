@@ -27,6 +27,7 @@ import { AudioSys } from '../systems/audio';
 import { CameraRig } from '../systems/camera';
 import { Overlay } from '../ui/overlay';
 import { biomeFog, buildWorld, collide, setLighthouseLit, type WorldRefs } from '../world/world';
+import { inWalkable } from '../dungeon/generate';
 
 interface Bolt { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number; life: number; dmg: number }
 interface Drop { mesh: THREE.Mesh; x: number; z: number; item: Item | null; gold: number; potion: boolean }
@@ -152,6 +153,7 @@ export class Game {
   private photoY = 3;
   private photoZ = 8;
   private photoBarHidden = false;
+  private camSave = { yaw: 0.35, pitch: 0.42, distance: 7.2, fov: 50 };
   private dummy!: THREE.Group;
   private pickups: { id: string; kind: 'shard' | 'crate'; x: number; z: number; mesh: THREE.Object3D }[] = [];
   private outlines: THREE.Mesh[] = [];
@@ -265,6 +267,19 @@ export class Game {
         },
         playerHp: () => this.hp,
         pos: () => ({ x: this.px, z: this.pz }),
+        leaveDungeon: () => { if (this.inDungeon) this.leaveDungeon(); },
+        camera: () => ({
+          distance: this.cam.distance,
+          boom: this.cam.distance,
+          indoor: this.cam.indoor,
+          pulled: this.cam.pulled,
+          yaw: this.cam.yaw,
+          pitch: this.cam.pitch,
+          fov: this.render.camera.fov,
+          lockId: this.lockId,
+          camDist: this.render.camera.position.distanceTo(new THREE.Vector3(this.px, 1.4, this.pz)),
+        }),
+        lockNearest: () => { this.lockId = null; this.toggleLock(); return this.lockId; },
         parkAdds: () => {
           for (const f of this.foes) {
             if (!isBoss(f.kind) && f.region === 'arena') { f.alive = false; f.root.visible = false; }
@@ -562,7 +577,23 @@ export class Game {
     }
     const target = new THREE.Vector3(this.px, 0, this.pz);
     const lock = this.lockTarget();
-    if (this.mode !== 'photo') this.cam.update(this.render.camera, target, lock ? new THREE.Vector3(lock.x, 1.2, lock.z) : null, dt, this.time, this.mode === 'title');
+    if (this.mode !== 'photo') {
+      const lockY = lock ? this.lockHeight(lock) : 1.2;
+      this.cam.update(
+        this.render.camera,
+        target,
+        lock ? new THREE.Vector3(lock.x, lockY, lock.z) : null,
+        dt,
+        this.time,
+        this.mode === 'title',
+        {
+          indoor: this.inDungeon || this.nearTightWalls(),
+          fovBoost: this.action === 'dodge' ? 4 : this.action === 'ult' ? 7 : 0,
+          lockHeight: lockY,
+          blocked: (x, z) => this.cameraBlocked(x, z),
+        },
+      );
+    }
     const fog = biomeFog(this.region);
     this.atmos.setBiome(fog.color, fog.density, this.scene);
     this.atmos.update(dt, target, this.scene);
@@ -608,6 +639,7 @@ export class Game {
       this.cam.pitch = clamp(this.cam.pitch + look.lookDY * 0.004, 0.12, 1.05);
     }
     if (look.lock) this.toggleLock();
+    this.releaseLockIfLost();
     if (look.interact) this.tryInteract();
     if (this.region === 'temple') this.dungeonUnlocked = true;
     if (this.region === 'arena') this.endlessUnlocked = true;
@@ -1531,6 +1563,46 @@ export class Game {
     return this.foes.find((f) => f.id === this.lockId && f.alive) ?? null;
   }
 
+  private projectReticle(f: Foe): { x: number; y: number } | null {
+    const v = new THREE.Vector3(f.x, this.lockHeight(f), f.z).project(this.render.camera);
+    if (v.z > 1) return null;
+    return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight };
+  }
+
+  private lockHeight(f: Foe): number {
+    if (f.kind === 'boss1' || f.kind === 'boss2' || f.kind === 'boss3') return 2.35;
+    if (f.kind === 'owl') return 2.05;
+    return 1.35;
+  }
+
+  private releaseLockIfLost(): void {
+    if (!this.lockId) return;
+    const t = this.lockTarget();
+    if (!t || Math.hypot(t.x - this.px, t.z - this.pz) > 24) this.lockId = null;
+  }
+
+  private cameraBlocked(x: number, z: number): boolean {
+    if (this.inDungeon && this.dungeon) return !inWalkable(this.dungeon, x, z, 0.15);
+    return this.world.obstacles.some((o) => Math.hypot(x - o.x, z - o.z) < o.r + 0.45);
+  }
+
+  private nearTightWalls(): boolean {
+    if (this.region !== 'temple' || this.inDungeon) return false;
+    return this.world.obstacles.some((o) => Math.hypot(this.px - o.x, this.pz - o.z) < o.r + 2.4);
+  }
+
+  private saveCamera(): void {
+    this.camSave = { yaw: this.cam.yaw, pitch: this.cam.pitch, distance: this.cam.distance, fov: this.render.camera.fov };
+  }
+
+  private restoreCamera(): void {
+    this.cam.yaw = this.camSave.yaw;
+    this.cam.pitch = this.camSave.pitch;
+    this.cam.distance = this.camSave.distance;
+    this.render.camera.fov = this.camSave.fov;
+    this.cam.snap(this.render.camera, new THREE.Vector3(this.px, 0, this.pz));
+  }
+
   private showTelegraph(f: Foe, kind: 'ring' | 'line' | 'circle'): void {
     this.clearTelegraph(f);
     const color = this.settings.colorblind ? (isBoss(f.kind) ? 0xffc14a : 0x3df0ff) : (isBoss(f.kind) ? 0xff9aa8 : 0x8fd0ff);
@@ -1962,6 +2034,7 @@ export class Game {
   }
 
   private enterPhoto(): void {
+    this.saveCamera();
     this.mode = 'photo';
     this.photoX = this.render.camera.position.x;
     this.photoY = this.render.camera.position.y;
@@ -1975,6 +2048,7 @@ export class Game {
 
   private exitPhoto(): void {
     document.getElementById('gl')?.classList.remove('filter-moon', 'filter-frost', 'filter-eclipse', 'filter-dream');
+    this.restoreCamera();
     this.enterPlay();
   }
 
@@ -2019,6 +2093,7 @@ export class Game {
       boss3: [{ name: '暗月仲裁者', text: '五座灯塔都指向这里。银月与月蚀，只能留下一个。' }],
       finale: [{ name: '旁白', text: '五座月光灯塔重新亮起。雪原的长夜退开，银月终于认得回家的路。' }],
     };
+    this.saveCamera();
     this.cutId = id;
     this.cutLines = scripts[id] ?? [];
     this.cutIndex = 0;
@@ -2038,6 +2113,7 @@ export class Game {
     if (this.cutId && !this.cutscenes.includes(this.cutId)) this.cutscenes.push(this.cutId);
     const wasOpening = this.cutId === 'opening';
     this.cutId = '';
+    this.restoreCamera();
     if (wasOpening && !this.tutorialDone) this.startTutorial();
     else this.enterPlay();
   }
@@ -2237,6 +2313,7 @@ export class Game {
       skillCd: this.skillCd, region: this.inDungeon ? '沉没神殿地牢' : REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
       bossHp: boss?.hp ?? 0, bossMax: boss?.maxHp ?? 1, bossName: boss ? `${boss.name} · ${boss.phase}阶段${boss.moveName ? ` · ${boss.moveName}` : ''}` : '', bossVisible: Boolean(boss),
       prompt, lockName: lock?.name ?? '', objective: this.ui.questText(Math.min(this.quest, 8)),
+      reticle: lock ? this.projectReticle(lock) : null,
       level: this.level, gold: this.gold, potions: this.potions, feathers: this.feathers.length,
       runInfo: this.runInfo(),
       gamepad: this.input.gamepadActive,

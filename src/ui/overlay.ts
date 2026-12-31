@@ -28,6 +28,7 @@ export interface HudState {
   runInfo: string;
   gamepad: boolean;
   toast: string;
+  reticle: { x: number; y: number } | null;
 }
 
 export class Overlay {
@@ -120,6 +121,12 @@ export class Overlay {
     this.el('#prompt').hidden = !h.prompt;
     this.el('#lock-name').textContent = h.lockName;
     this.el('#lock-name').hidden = !h.lockName;
+    const reticle = this.el('#lock-reticle');
+    reticle.hidden = !h.reticle;
+    if (h.reticle) {
+      reticle.style.left = `${h.reticle.x}px`;
+      reticle.style.top = `${h.reticle.y}px`;
+    }
     const fps = this.el('#fps');
     fps.hidden = !h.showFps;
     fps.textContent = `${h.fps.toFixed(0)} FPS`;
@@ -286,6 +293,7 @@ export class Overlay {
         <div id="banner" hidden></div>
         <div id="prompt" hidden></div>
         <div id="lock-name" hidden></div>
+        <div id="lock-reticle" hidden></div>
         <div id="fps" hidden></div>
         <div class="skill-pip" id="skill-cd">Q</div>
       </div>
