@@ -76,6 +76,8 @@ export class Game {
   private stamDelay = 0;
   private lockId: string | null = null;
   private region: RegionId = 'camp';
+  private combatUntil = 0;
+  private stepT = 0;
   private banner = '';
   private bannerT = 0;
   private playTime = 0;
@@ -206,7 +208,7 @@ export class Game {
     window.addEventListener('orientationchange', onViewportChange);
     window.addEventListener('blur', () => this.resetTouchControls());
     window.addEventListener('pointerdown', () => this.audio.unlock());
-    window.addEventListener('keydown', () => this.audio.unlock(), { once: true });
+    window.addEventListener('keydown', () => this.audio.unlock());
   }
 
   start(): void {
@@ -257,7 +259,7 @@ export class Game {
           lunar: this.lunar,
           skillCd: this.skillCd,
         }),
-        warp: (x: number, z: number) => { this.px = x; this.pz = z; this.region = 'lake'; },
+        warp: (x: number, z: number) => { this.px = x; this.pz = z; this.region = this.inDungeon ? 'dungeon' : regionAt(x, z); },
         foeHp: (id: string) => this.foes.find((f) => f.id === id)?.hp ?? -1,
         foeState: (id: string) => this.foes.find((f) => f.id === id)?.state ?? '',
         boss: (id: string) => {
@@ -309,6 +311,9 @@ export class Game {
           yaw: this.cam.yaw,
           mode: this.mode,
         }),
+        audio: () => this.audio.snapshot(),
+        playSfx: (name: string) => { this.audio.unlock(); this.audio.playNamed(name); },
+        setMusic: (mode: string) => this.audio.setMode(mode as 'menu' | 'camp' | 'explore' | 'dungeon' | 'combat' | 'boss' | 'victory', this.inDungeon),
       },
     };
   }
@@ -525,6 +530,41 @@ export class Game {
     this.ui.setMode('play');
   }
 
+  private tickMusic(dt: number): void {
+    this.audio.update(dt);
+    if (this.mode === 'title' || this.mode === 'diff') {
+      this.audio.setMode('menu');
+      return;
+    }
+    if (this.mode === 'victory') {
+      this.audio.setMode('victory');
+      return;
+    }
+    const nearby = this.foes.filter((f) => {
+      if (!f.alive || f.kind === 'wisp') return false;
+      if (this.inDungeon && f.region !== 'dungeon') return false;
+      if (this.endless && f.region !== 'endless') return false;
+      if (!this.inDungeon && !this.endless && f.region !== 'dungeon' && f.region !== 'endless' && regionAt(f.x, f.z) !== this.region && !isBoss(f.kind)) return false;
+      return Math.hypot(f.x - this.px, f.z - this.pz) < (isBoss(f.kind) || f.id.startsWith('dung-elite') || f.id.startsWith('wave-elite') ? 22 : 14);
+    });
+    const bossNear = nearby.some((f) => isBoss(f.kind) || f.id.startsWith('dung-elite') || f.id.startsWith('wave-elite'));
+    const now = performance.now();
+    if (bossNear) {
+      this.combatUntil = now + 2500;
+      this.audio.setMode('boss', this.inDungeon);
+      return;
+    }
+    if (nearby.length > 0) {
+      this.combatUntil = now + 2500;
+      this.audio.setMode('combat', this.inDungeon);
+      return;
+    }
+    if (now < this.combatUntil) return;
+    if (this.inDungeon) this.audio.setMode('dungeon', true);
+    else if (this.region === 'camp') this.audio.setMode('camp');
+    else this.audio.setMode('explore');
+  }
+
   private resetRun(): void {
     this.px = 0; this.pz = 4; this.pyaw = 0;
     this.level = 1; this.xp = 0; this.gold = 20; this.skillPoints = 0;
@@ -701,6 +741,7 @@ export class Game {
     this.render.render(this.scene);
     this.drawUi();
     this.dmg.update(dt, this.render.camera, innerWidth, innerHeight);
+    this.tickMusic(dt);
     this.input.beginFrame();
   }
 
@@ -742,7 +783,6 @@ export class Game {
       this.region = next;
       this.banner = REGION_NAME[next];
       this.bannerT = 2.2;
-      this.audio.setMode(next === 'camp' ? 'explore' : 'combat');
       if (next === 'forest' && this.quest === 4) this.advanceQuest(4);
     }
     this.updateAction(dt);
@@ -771,6 +811,11 @@ export class Game {
     const resolved = this.resolveMove(this.px, this.pz);
     this.px = resolved.x; this.pz = resolved.z;
     if (!this.lockId) this.pyaw = Math.atan2(wx, wz);
+    this.stepT -= dt;
+    if (this.stepT <= 0) {
+      this.audio.footstep();
+      this.stepT = 0.34;
+    }
   }
 
   private updateAction(dt: number): void {
@@ -909,20 +954,23 @@ export class Game {
     if (crit) dmg *= this.stats.critDmg;
     const range = heavy ? 2.75 : this.combo >= 3 ? 2.45 : this.combo === 2 ? 2.3 : 2.05;
     let hit = false;
+    let blocked = false;
     for (const f of this.foes) {
       if (!f.alive) continue;
       const dx = f.x - this.px, dz = f.z - this.pz;
       const dist = Math.hypot(dx, dz);
       if (dist > range + f.radius) continue;
       if (Math.abs(wrapAngle(Math.atan2(dx, dz) - this.pyaw)) > (heavy ? 0.9 : 1.15)) continue;
-      this.hurtFoe(f, dmg, heavy || crit, crit);
+      const result = this.hurtFoe(f, dmg, heavy || crit, crit);
       hit = true;
+      if (result === 'block') blocked = true;
     }
     if (hit) {
       const stop = heavy ? 0.1 : this.combo >= 3 ? 0.075 : 0.034;
       this.applyHitstop(crit ? stop + 0.028 : stop);
       this.cam.addTrauma(heavy || this.combo >= 3 ? 0.34 : 0.14);
-      this.audio.hit();
+      if (blocked && !crit) this.audio.block();
+      else this.audio.hit(crit);
       const leech = this.stats.lifesteal + this.perkLeech;
       if (leech > 0) this.hp = Math.min(this.stats.maxHp, this.hp + dmg * leech);
       if (crit && this.perkFrost) this.resolveAoe(2.4, 8 + this.stats.atk * 0.3, false);
@@ -936,10 +984,11 @@ export class Game {
     }
   }
 
-  private hurtFoe(f: Foe, dmg: number, heavy: boolean, crit = false): void {
+  private hurtFoe(f: Foe, dmg: number, heavy: boolean, crit = false): 'block' | 'hit' {
+    let blocked = false;
     if (f.kind === 'shield' && !heavy && this.stats.pierce <= 0) {
       const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
-      if (facing < 0.9) dmg *= 0.25;
+      if (facing < 0.9) { dmg *= 0.25; blocked = true; }
     } else if (f.kind === 'shield' && this.stats.pierce > 0) {
       dmg *= 1 + this.stats.pierce * 0.04;
     }
@@ -956,6 +1005,7 @@ export class Game {
     f.flashT = crit || heavy ? 0.2 : 0.12;
     if (!isBoss(f.kind)) { f.state = 'stagger'; f.stateT = heavy || this.combo >= 3 ? -0.12 : 0; }
     if (f.hp <= 0) this.killFoe(f);
+    return blocked ? 'block' : 'hit';
   }
 
   private killFoe(f: Foe): void {
@@ -1546,6 +1596,7 @@ export class Game {
     this.mode = 'victory';
     this.ui.renderVictory(`用时 ${Math.floor(this.playTime / 60)}分${Math.floor(this.playTime % 60)}秒 · 等级 ${this.level} · 月羽 ${this.feathers.length}/30 · 首领已尽数击败。你可以继续在雪原漫游。`);
     this.ui.setMode('victory');
+    this.audio.setMode('victory');
   }
 
   private openBag(): void {
@@ -1939,7 +1990,7 @@ export class Game {
     }
     this.banner = `无尽试炼 第 ${this.wave} 波`;
     this.bannerT = 1.8;
-    this.audio.setMode(elite ? 'boss' : 'combat');
+    this.combatUntil = performance.now() + 2500;
   }
 
   private tickEndless(dt: number): void {
