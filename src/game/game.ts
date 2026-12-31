@@ -332,6 +332,21 @@ export class Game {
     this.ui.onResetBinds = () => { this.binds = { ...DEFAULT_BINDS }; saveBinds(this.binds); this.input.setBinds(this.binds); this.bindNote = '已恢复默认按键'; this.refreshBinds(); };
     this.ui.onSide = (id) => this.handleSide(id);
     this.ui.onQuests = () => this.renderQuestPanel();
+    this.ui.onForgeOpen = () => this.ui.renderForge(this.weapon, this.amulet);
+    this.ui.onShopOpen = () => this.ui.renderShop(this.weapon, this.amulet, this.gold);
+    this.ui.onBag = () => this.openBag();
+    this.ui.onSkills = () => this.openSkills();
+    this.ui.onHudSettings = () => {
+      this.mode = 'pause';
+      this.ui.settingsFrom = 'play';
+      this.ui.syncSettingsForm();
+      this.refreshBinds();
+      this.ui.setMode('settings');
+    };
+    this.ui.onSettingsBack = () => {
+      if (this.ui.settingsFrom === 'play') this.enterPlay();
+      else this.ui.setMode(this.ui.settingsFrom);
+    };
     this.ui.onResume = () => {
       if (this.mode === 'dead') this.revive();
       else this.enterPlay();
@@ -1507,6 +1522,7 @@ export class Game {
     if (kind === 'potion' && this.gold >= Math.ceil(18 * mul)) { this.gold -= Math.ceil(18 * mul); this.potions++; }
     if (kind === 'crate' && this.gold >= Math.ceil(40 * mul)) { this.gold -= Math.ceil(40 * mul); this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, 0.15)); }
     if (kind === 'shard' && this.gold >= Math.ceil(25 * mul)) { this.gold -= Math.ceil(25 * mul); this.shards++; }
+    this.ui.renderShop(this.weapon, this.amulet, this.gold);
     this.banner = `金币 ${this.gold}`;
     this.bannerT = 1.2;
   }
@@ -2310,7 +2326,7 @@ export class Game {
     }
     this.ui.updateHud({
       hp: this.hp, maxHp: this.stats.maxHp, stamina: (this.stamina / this.stats.maxStam) * 100, lunar: this.lunar,
-      skillCd: this.skillCd, region: this.inDungeon ? '沉没神殿地牢' : REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
+      skillCd: this.skillCd, skillMax: this.stats.cycloneCd * this.perkCd, ultReady: this.lunar >= 100, region: this.inDungeon ? '沉没神殿地牢' : REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
       bossHp: boss?.hp ?? 0, bossMax: boss?.maxHp ?? 1, bossName: boss ? `${boss.name} · ${boss.phase}阶段${boss.moveName ? ` · ${boss.moveName}` : ''}` : '', bossVisible: Boolean(boss),
       prompt, lockName: lock?.name ?? '', objective: this.ui.questText(Math.min(this.quest, 8)),
       reticle: lock ? this.projectReticle(lock) : null,

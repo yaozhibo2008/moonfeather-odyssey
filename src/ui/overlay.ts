@@ -1,5 +1,5 @@
 import type { Settings } from '../core/settings';
-import { QUESTS, SKILLS } from '../content/data';
+import { QUESTS, RARITY_NAME, SKILLS } from '../content/data';
 import { describeItem, sellValue, type Item } from '../progress/inventory';
 
 export type UiMode = 'title' | 'play' | 'pause' | 'settings' | 'help' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' | 'codex' | 'photo' | 'quests' | 'cutscene' | 'tutorial';
@@ -10,6 +10,8 @@ export interface HudState {
   stamina: number;
   lunar: number;
   skillCd: number;
+  skillMax: number;
+  ultReady: boolean;
   region: string;
   banner: string;
   fps: number;
@@ -69,6 +71,12 @@ export class Overlay {
   onAccess?: (s: Settings) => void;
   onSide?: (id: string) => void;
   onQuests?: () => void;
+  onForgeOpen?: () => void;
+  onShopOpen?: () => void;
+  onBag?: () => void;
+  onSkills?: () => void;
+  onHudSettings?: () => void;
+  onSettingsBack?: () => void;
   cleared = false;
   settings: Settings;
   hasSave = false;
@@ -87,7 +95,7 @@ export class Overlay {
       this.el(`#${id}`).hidden = mode !== id;
     }
     const hud = this.el('#hud');
-    hud.hidden = !(mode === 'play' || mode === 'dialogue' || mode === 'pause' || mode === 'bag' || mode === 'skills' || mode === 'tutorial');
+    hud.hidden = !(mode === 'play' || mode === 'dialogue' || mode === 'pause' || mode === 'tutorial');
     const coarse = matchMedia('(pointer: coarse)').matches || innerWidth < 900;
     this.el('#touch').hidden = !(mode === 'play' && coarse);
     (this.el('#btn-continue') as HTMLButtonElement).disabled = !this.hasSave;
@@ -112,9 +120,11 @@ export class Overlay {
     (this.el('#hp-fill') as HTMLElement).style.width = `${(h.hp / h.maxHp) * 100}%`;
     (this.el('#st-fill') as HTMLElement).style.width = `${Math.min(100, h.stamina)}%`;
     (this.el('#ln-fill') as HTMLElement).style.width = `${h.lunar}%`;
-    this.el('#hp-text').textContent = `${Math.ceil(h.hp)}`;
+    this.el('#hp-text').textContent = `${Math.ceil(h.hp)}/${Math.ceil(h.maxHp)}`;
+    this.el('#st-text').textContent = `${Math.round(h.stamina)}`;
+    this.el('#ln-text').textContent = `${Math.round(h.lunar)}`;
     this.el('#region').textContent = h.region;
-    this.el('#objective').textContent = h.objective;
+    this.el('#objective-text').textContent = h.objective;
     this.el('#banner').textContent = h.banner;
     this.el('#banner').hidden = !h.banner;
     this.el('#prompt').textContent = h.prompt;
@@ -134,7 +144,15 @@ export class Overlay {
     boss.hidden = !h.bossVisible;
     this.el('#boss-name').textContent = h.bossName;
     (this.el('#boss-fill') as HTMLElement).style.width = `${(h.bossHp / Math.max(1, h.bossMax)) * 100}%`;
-    this.el('#skill-cd').textContent = h.skillCd > 0 ? h.skillCd.toFixed(1) : 'Q';
+    const pip = this.el('#skill-cd');
+    const cdRatio = Math.max(0, Math.min(1, h.skillCd / Math.max(0.01, h.skillMax)));
+    pip.querySelector('b')!.textContent = h.skillCd > 0 ? h.skillCd.toFixed(1) : 'Q';
+    (pip.querySelector('i') as HTMLElement).style.height = `${cdRatio * 100}%`;
+    pip.classList.toggle('cooling', h.skillCd > 0);
+    this.el('#ult-pip').classList.toggle('ready', h.ultReady);
+    this.el('#ln-fill').parentElement?.parentElement?.classList.toggle('ready', h.ultReady);
+    this.paintTouchCd('[data-act="skill"]', h.skillCd, cdRatio, false);
+    this.paintTouchCd('[data-act="ult"]', h.ultReady ? 0 : 1, h.ultReady ? 0 : 1 - h.lunar / 100, h.ultReady);
     this.el('#meta').textContent = `Lv.${h.level}  金${h.gold}  药${h.potions}  羽${h.feathers}/30`;
     const run = this.el('#runinfo');
     run.textContent = h.runInfo;
@@ -147,13 +165,19 @@ export class Overlay {
 
   renderBag(bag: Item[], weapon: Item | null, amulet: Item | null): void {
     const eq = this.el('#bag-equip');
-    eq.textContent = `武器：${weapon ? describeItem(weapon) : '无'} ｜ 护符：${amulet ? describeItem(amulet) : '无'}`;
+    eq.innerHTML = `${this.equipLine('武器', weapon)}<br>${this.equipLine('护符', amulet)}`;
     const list = this.el('#bag-list');
     list.innerHTML = '';
+    if (!bag.length) {
+      list.innerHTML = '<p class="empty-note">背包是空的。击败敌人、打开宝箱或购买装备匣后，战利品会出现在这里。</p>';
+      return;
+    }
     for (const it of bag) {
       const row = document.createElement('div');
       row.className = 'item-row';
-      row.innerHTML = `<span>${describeItem(it).replace('\n', ' · ')}</span>`;
+      const equipped = it.slot === 'weapon' ? weapon : amulet;
+      const stats = describeItem(it).split('\n')[1] ?? '';
+      row.innerHTML = `<span>${this.itemTitle(it)}<br>${stats}<br>${this.compareText(it, equipped)}</span>`;
       const eqb = document.createElement('button');
       eqb.textContent = '装备';
       eqb.onclick = () => this.onEquip?.(it.uid);
@@ -163,6 +187,50 @@ export class Overlay {
       row.append(eqb, sell);
       list.appendChild(row);
     }
+  }
+
+  renderShop(weapon: Item | null, amulet: Item | null, gold: number): void {
+    this.el('#shop-equip').innerHTML = `金币 ${gold}<br>${this.equipLine('武器', weapon)}<br>${this.equipLine('护符', amulet)}`;
+  }
+
+  private paintTouchCd(sel: string, cd: number, ratio: number, ready: boolean): void {
+    const btn = this.root.querySelector(sel) as HTMLElement | null;
+    if (!btn) return;
+    const fill = btn.querySelector('i');
+    const label = btn.querySelector('b');
+    if (fill) (fill as HTMLElement).style.height = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
+    if (label) label.textContent = cd > 0 && sel.includes('skill') ? cd.toFixed(1) : (sel.includes('ult') ? '审判' : '旋风');
+    btn.classList.toggle('cooling', cd > 0 && !ready);
+    btn.classList.toggle('ready', ready);
+  }
+
+  private itemTitle(it: Item): string {
+    return `<em class="rarity ${it.rarity}">${RARITY_NAME[it.rarity]}</em> ${it.name} +${it.upgrade}`;
+  }
+
+  private equipLine(label: string, it: Item | null): string {
+    return it ? `${label}：${this.itemTitle(it)}` : `${label}：无`;
+  }
+
+  private compareText(item: Item, equipped: Item | null): string {
+    const sum = (it: Item | null, key: string) => it ? it.affixes.filter((a) => a.key === key).reduce((n, a) => n + a.value, 0) + (key === 'atk' ? it.upgrade * 1.5 : 0) : 0;
+    const keys = ['atk', 'crit', 'speed'] as const;
+    return keys.map((k) => {
+      const d = Math.round((sum(item, k) - sum(equipped, k)) * 10) / 10;
+      const label = k === 'atk' ? '攻击' : k === 'crit' ? '暴击' : '移速';
+      const cls = d > 0 ? 'up' : d < 0 ? 'down' : 'same';
+      return `<em class="delta ${cls}">${label} ${d >= 0 ? '+' : ''}${d}</em>`;
+    }).join(' ');
+  }
+
+  renderForge(weapon: Item | null, amulet: Item | null): void {
+    const line = (label: string, it: Item | null) => {
+      if (!it) return `${label}：未装备`;
+      const next = Math.min(10, it.upgrade + 1);
+      const gain = next > it.upgrade ? ' · 攻击 +1.5' : ' · 已满级';
+      return `${label}：${this.itemTitle(it)} → +${next}${gain}`;
+    };
+    this.el('#forge-info').innerHTML = `${line('武器', weapon)}<br>${line('护符', amulet)}`;
   }
 
   renderSkills(points: number, ranks: Record<string, number>): void {
@@ -269,33 +337,39 @@ export class Overlay {
   private shell(): string {
     return `
       <div id="hud" hidden>
-        <div class="hud-tl">
-          <div class="meter"><span>生命</span><b id="hp-text">100</b><i><em id="hp-fill"></em></i></div>
-          <div class="meter stamina"><span>体力</span><i><em id="st-fill"></em></i></div>
-          <div class="meter lunar"><span>月辉</span><i><em id="ln-fill"></em></i></div>
-          <div id="meta">Lv.1</div>
-          <div id="runinfo" hidden></div>
-          <div id="objective">与苏澜对话</div>
-        </div>
-        <div class="hud-tr">
-          <canvas id="minimap" width="148" height="148"></canvas>
-          <div id="region">雪原营地</div>
-          <button type="button" id="btn-pause" class="icon-btn">暂停</button>
-          <button type="button" id="btn-bag" class="icon-btn">背包</button>
-          <button type="button" id="btn-skills" class="icon-btn">技能</button>
-          <button type="button" id="btn-codex" class="icon-btn">图鉴</button>
-          <button type="button" id="btn-quests" class="icon-btn">任务</button>
-          <button type="button" id="btn-photo" class="icon-btn">拍照</button>
+        <div class="hud-top">
+          <div class="hud-tl">
+            <div class="meter"><span>生命</span><b id="hp-text">100/100</b><i><em id="hp-fill"></em></i></div>
+            <div class="meter stamina"><span>体力</span><b id="st-text">100</b><i><em id="st-fill"></em></i></div>
+            <div class="meter lunar"><span>月辉</span><b id="ln-text">0</b><i><em id="ln-fill"></em></i></div>
+            <div id="meta">Lv.1</div>
+            <div id="runinfo" hidden></div>
+            <div id="objective"><span class="obj-kicker">任务</span><span id="objective-text">与苏澜对话</span></div>
+          </div>
+          <div id="bossbar" hidden><span id="boss-name"></span><i><em id="boss-fill"></em></i></div>
+          <div class="hud-tr">
+            <canvas id="minimap" width="148" height="148"></canvas>
+            <div id="region">雪原营地</div>
+            <div class="hud-menu">
+              <button type="button" id="btn-pause" class="icon-btn">暂停</button>
+              <button type="button" id="btn-bag" class="icon-btn">背包</button>
+              <button type="button" id="btn-skills" class="icon-btn">技能</button>
+              <button type="button" id="btn-codex" class="icon-btn">图鉴</button>
+              <button type="button" id="btn-quests" class="icon-btn">任务</button>
+              <button type="button" id="btn-photo" class="icon-btn">拍照</button>
+              <button type="button" id="btn-hud-settings" class="icon-btn">设置</button>
+            </div>
+          </div>
         </div>
         <div id="pad" hidden>手柄已连接</div>
         <div id="toast" hidden></div>
-        <div id="bossbar" hidden><span id="boss-name"></span><i><em id="boss-fill"></em></i></div>
         <div id="banner" hidden></div>
         <div id="prompt" hidden></div>
         <div id="lock-name" hidden></div>
         <div id="lock-reticle" hidden></div>
         <div id="fps" hidden></div>
-        <div class="skill-pip" id="skill-cd">Q</div>
+        <div class="skill-pip" id="skill-cd"><i></i><b>Q</b></div>
+        <div class="skill-pip ult" id="ult-pip">R</div>
       </div>
       <div id="title">
         <div class="title-card">
@@ -324,6 +398,7 @@ export class Overlay {
       <div id="settings" hidden>
         <div class="panel">
           <h2>设置</h2>
+          <div class="panel-body">
           <label>画质
             <select id="set-quality">
               <option value="high">高</option>
@@ -359,6 +434,7 @@ export class Overlay {
             <label class="row"><input type="checkbox" id="set-dmgnum" /> 显示伤害数字</label>
             <label class="row"><input type="checkbox" id="set-colorblind" /> 色弱友好敌人高亮</label>
           </div>
+          </div>
           <button type="button" id="btn-settings-back">返回</button>
         </div>
       </div>
@@ -388,33 +464,43 @@ export class Overlay {
       <div id="bag" hidden>
         <div class="panel wide">
           <h2>背包</h2>
-          <p id="bag-equip"></p>
-          <div id="bag-list"></div>
+          <div class="panel-body">
+            <p id="bag-equip"></p>
+            <div id="bag-list"></div>
+          </div>
           <button type="button" class="btn-close">关闭</button>
         </div>
       </div>
       <div id="skills" hidden>
         <div class="panel wide">
           <h2>技能树</h2>
-          <p id="skill-points"></p>
-          <div id="skill-list"></div>
+          <div class="panel-body">
+            <p id="skill-points"></p>
+            <div id="skill-list"></div>
+          </div>
           <button type="button" class="btn-close">关闭</button>
         </div>
       </div>
       <div id="shop" hidden>
         <div class="panel">
           <h2>行商·露娜</h2>
-          <button type="button" data-buy="potion">治疗药水 18金</button>
-          <button type="button" data-buy="crate">装备匣 40金</button>
-          <button type="button" data-buy="shard">强化碎片 25金</button>
+          <div class="panel-body">
+            <p id="shop-equip"></p>
+            <button type="button" data-buy="potion">治疗药水 18金 · 恢复生命</button>
+            <button type="button" data-buy="crate">装备匣 40金 · 随机武器或护符</button>
+            <button type="button" data-buy="shard">强化碎片 25金 · 用于铁匠强化</button>
+          </div>
           <button type="button" class="btn-close">离开</button>
         </div>
       </div>
       <div id="forge" hidden>
         <div class="panel">
           <h2>铁匠·格林</h2>
-          <button type="button" data-forge="weapon">强化武器</button>
-          <button type="button" data-forge="amulet">强化护符</button>
+          <div class="panel-body">
+            <p id="forge-info"></p>
+            <button type="button" data-forge="weapon">强化武器</button>
+            <button type="button" data-forge="amulet">强化护符</button>
+          </div>
           <button type="button" class="btn-close">离开</button>
         </div>
       </div>
@@ -477,20 +563,24 @@ export class Overlay {
       <div id="codex" hidden>
         <div class="panel wide">
           <h2>图鉴与成就</h2>
-          <div class="tab-row">
-            <button type="button" data-codex="ach">成就</button>
-            <button type="button" data-codex="best">敌人图鉴</button>
-            <button type="button" data-codex="feather">月羽图鉴</button>
+          <div class="panel-body">
+            <div class="tab-row">
+              <button type="button" data-codex="ach">成就</button>
+              <button type="button" data-codex="best">敌人图鉴</button>
+              <button type="button" data-codex="feather">月羽图鉴</button>
+            </div>
+            <p id="codex-count"></p>
+            <div id="codex-list"></div>
           </div>
-          <p id="codex-count"></p>
-          <div id="codex-list"></div>
           <button type="button" class="btn-close">关闭</button>
         </div>
       </div>
       <div id="quests" hidden>
         <div class="panel wide">
           <h2>任务</h2>
-          <div id="quest-list"></div>
+          <div class="panel-body">
+            <div id="quest-list"></div>
+          </div>
           <button type="button" class="btn-close">关闭</button>
         </div>
       </div>
@@ -530,8 +620,8 @@ export class Overlay {
         <div class="touch-actions">
           <button type="button" data-act="lock">锁定</button>
           <button type="button" data-act="interact">交互</button>
-          <button type="button" data-act="skill">旋风</button>
-          <button type="button" data-act="ult">审判</button>
+          <button type="button" data-act="skill" class="touch-skill"><i></i><b>旋风</b></button>
+          <button type="button" data-act="ult" class="touch-ult"><i></i><b>审判</b></button>
           <button type="button" data-act="dodge">闪避</button>
           <button type="button" data-act="heavy">重击</button>
           <button type="button" data-act="light" class="atk">攻击</button>
@@ -563,11 +653,12 @@ export class Overlay {
     click('#btn-help', () => this.setMode('help'));
     click('#btn-help-back', () => this.setMode('title'));
     click('#btn-pause', () => this.setMode('pause'));
-    click('#btn-bag', () => this.onPanelClose && this.setMode('bag'));
-    click('#btn-skills', () => this.setMode('skills'));
+    click('#btn-bag', () => this.onBag?.());
+    click('#btn-skills', () => this.onSkills?.());
     click('#btn-codex', () => { this.setMode('codex'); this.onCodexTab?.('ach'); });
     click('#btn-quests', () => { this.setMode('quests'); this.onQuests?.(); });
     click('#btn-photo', () => this.onPhotoFilter?.('open'));
+    click('#btn-hud-settings', () => this.onHudSettings?.());
     click('#btn-pause-photo', () => this.onPhotoFilter?.('open'));
     click('#btn-photo-hide', () => this.onPhotoHide?.());
     click('#btn-photo-save', () => this.onPhotoSave?.());
@@ -588,7 +679,7 @@ export class Overlay {
       this.setMode('settings');
     });
     click('#btn-quit', () => this.onTitle?.());
-    click('#btn-settings-back', () => this.setMode(this.settingsFrom));
+    click('#btn-settings-back', () => this.onSettingsBack ? this.onSettingsBack() : this.setMode(this.settingsFrom));
     click('#btn-dlg', () => this.onDialogueClose?.());
     click('#btn-revive', () => this.onResume?.());
     click('#btn-victory', () => this.onVictoryClose?.());
@@ -601,8 +692,8 @@ export class Overlay {
     });
     this.el('#dlg-actions').addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
-      if (t.dataset.dlg === 'shop') this.setMode('shop');
-      if (t.dataset.dlg === 'forge') this.setMode('forge');
+      if (t.dataset.dlg === 'shop') { this.setMode('shop'); this.onShopOpen?.(); }
+      if (t.dataset.dlg === 'forge') { this.setMode('forge'); this.onForgeOpen?.(); }
       if (t.dataset.dlg === 'travel') this.setMode('travel');
       if (t.dataset.dlg === 'diff-relaxed') this.onDifficulty?.('relaxed');
       if (t.dataset.dlg === 'diff-normal') this.onDifficulty?.('normal');
