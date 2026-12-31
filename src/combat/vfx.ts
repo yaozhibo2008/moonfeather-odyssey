@@ -108,6 +108,7 @@ export class Vfx {
 }
 
 export class DamageLayer {
+  enabled = true;
   private root: HTMLElement;
   private items: { el: HTMLDivElement; life: number; x: number; y: number; z: number }[] = [];
 
@@ -116,6 +117,7 @@ export class DamageLayer {
   }
 
   spawn(x: number, y: number, z: number, text: string, crit = false, heal = false): void {
+    if (!this.enabled) return;
     const el = document.createElement('div');
     el.className = heal ? 'dmg heal' : crit ? 'dmg crit' : 'dmg';
     el.textContent = text;

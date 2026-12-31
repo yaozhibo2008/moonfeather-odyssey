@@ -2,7 +2,7 @@ import type { Settings } from '../core/settings';
 import { QUESTS, SKILLS } from '../content/data';
 import { describeItem, sellValue, type Item } from '../progress/inventory';
 
-export type UiMode = 'title' | 'play' | 'pause' | 'settings' | 'help' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board';
+export type UiMode = 'title' | 'play' | 'pause' | 'settings' | 'help' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' | 'codex' | 'photo' | 'quests' | 'cutscene' | 'tutorial';
 
 export interface HudState {
   hp: number;
@@ -26,6 +26,8 @@ export interface HudState {
   potions: number;
   feathers: number;
   runInfo: string;
+  gamepad: boolean;
+  toast: string;
 }
 
 export class Overlay {
@@ -52,6 +54,20 @@ export class Overlay {
   onDungeonStart?: (seed: string) => void;
   onPerk?: (id: string) => void;
   onEndlessStart?: () => void;
+  onCodexTab?: (tab: string) => void;
+  onPhotoFilter?: (id: string) => void;
+  onPhotoFov?: (v: number) => void;
+  onPhotoHide?: () => void;
+  onPhotoSave?: () => void;
+  onPhotoExit?: () => void;
+  onCutsceneNext?: () => void;
+  onCutsceneSkip?: () => void;
+  onTutorialSkip?: () => void;
+  onRebind?: (action: string) => void;
+  onResetBinds?: () => void;
+  onAccess?: (s: Settings) => void;
+  onSide?: (id: string) => void;
+  onQuests?: () => void;
   cleared = false;
   settings: Settings;
   hasSave = false;
@@ -66,11 +82,11 @@ export class Overlay {
   setMode(mode: UiMode): void {
     this.mode = mode;
     this.root.dataset.mode = mode;
-    for (const id of ['title', 'pause', 'settings', 'help', 'dialogue', 'dead', 'bag', 'skills', 'shop', 'forge', 'travel', 'victory', 'diff', 'dungeon', 'perk', 'endless', 'board']) {
+    for (const id of ['title', 'pause', 'settings', 'help', 'dialogue', 'dead', 'bag', 'skills', 'shop', 'forge', 'travel', 'victory', 'diff', 'dungeon', 'perk', 'endless', 'board', 'codex', 'photo', 'quests', 'cutscene', 'tutorial']) {
       this.el(`#${id}`).hidden = mode !== id;
     }
     const hud = this.el('#hud');
-    hud.hidden = !(mode === 'play' || mode === 'dialogue' || mode === 'pause' || mode === 'bag' || mode === 'skills');
+    hud.hidden = !(mode === 'play' || mode === 'dialogue' || mode === 'pause' || mode === 'bag' || mode === 'skills' || mode === 'tutorial');
     const coarse = matchMedia('(pointer: coarse)').matches || innerWidth < 900;
     this.el('#touch').hidden = !(mode === 'play' && coarse);
     (this.el('#btn-continue') as HTMLButtonElement).disabled = !this.hasSave;
@@ -116,6 +132,10 @@ export class Overlay {
     const run = this.el('#runinfo');
     run.textContent = h.runInfo;
     run.hidden = !h.runInfo;
+    this.el('#pad').hidden = !h.gamepad;
+    const toast = this.el('#toast');
+    toast.textContent = h.toast;
+    toast.hidden = !h.toast;
   }
 
   renderBag(bag: Item[], weapon: Item | null, amulet: Item | null): void {
@@ -256,7 +276,12 @@ export class Overlay {
           <button type="button" id="btn-pause" class="icon-btn">暂停</button>
           <button type="button" id="btn-bag" class="icon-btn">背包</button>
           <button type="button" id="btn-skills" class="icon-btn">技能</button>
+          <button type="button" id="btn-codex" class="icon-btn">图鉴</button>
+          <button type="button" id="btn-quests" class="icon-btn">任务</button>
+          <button type="button" id="btn-photo" class="icon-btn">拍照</button>
         </div>
+        <div id="pad" hidden>手柄已连接</div>
+        <div id="toast" hidden></div>
         <div id="bossbar" hidden><span id="boss-name"></span><i><em id="boss-fill"></em></i></div>
         <div id="banner" hidden></div>
         <div id="prompt" hidden></div>
@@ -284,6 +309,7 @@ export class Overlay {
           <button type="button" id="btn-resume">继续</button>
           <button type="button" id="btn-save">保存进度</button>
           <button type="button" id="btn-pause-settings">设置</button>
+          <button type="button" id="btn-pause-photo">拍照模式</button>
           <button type="button" id="btn-quit">返回标题</button>
         </div>
       </div>
@@ -300,6 +326,12 @@ export class Overlay {
           <label class="row"><input type="checkbox" id="set-fps" /> 显示帧率</label>
           <label>音乐 <input type="range" id="set-music" min="0" max="1" step="0.01" /></label>
           <label>音效 <input type="range" id="set-sfx" min="0" max="1" step="0.01" /></label>
+          <div class="tab-row">
+            <button type="button" data-settab="base">画面</button>
+            <button type="button" data-settab="binds">按键设置</button>
+            <button type="button" data-settab="access">无障碍</button>
+          </div>
+          <div id="set-base">
           <label class="row"><input type="checkbox" id="set-shake" /> 屏幕震动</label>
           <label>难度
             <select id="set-diff">
@@ -308,6 +340,17 @@ export class Overlay {
               <option value="eclipse">月蚀</option>
             </select>
           </label>
+          </div>
+          <div id="set-binds" hidden>
+            <div id="bind-list"></div>
+            <p id="bind-note"></p>
+            <button type="button" id="btn-binds-reset">恢复默认</button>
+          </div>
+          <div id="set-access" hidden>
+            <label>震屏强度 <input type="range" id="set-shake-int" min="0" max="1" step="0.05" /></label>
+            <label class="row"><input type="checkbox" id="set-dmgnum" /> 显示伤害数字</label>
+            <label class="row"><input type="checkbox" id="set-colorblind" /> 色弱友好敌人高亮</label>
+          </div>
           <button type="button" id="btn-settings-back">返回</button>
         </div>
       </div>
@@ -423,6 +466,56 @@ export class Overlay {
           <button type="button" class="btn-close">关闭</button>
         </div>
       </div>
+      <div id="codex" hidden>
+        <div class="panel wide">
+          <h2>图鉴与成就</h2>
+          <div class="tab-row">
+            <button type="button" data-codex="ach">成就</button>
+            <button type="button" data-codex="best">敌人图鉴</button>
+            <button type="button" data-codex="feather">月羽图鉴</button>
+          </div>
+          <p id="codex-count"></p>
+          <div id="codex-list"></div>
+          <button type="button" class="btn-close">关闭</button>
+        </div>
+      </div>
+      <div id="quests" hidden>
+        <div class="panel wide">
+          <h2>任务</h2>
+          <div id="quest-list"></div>
+          <button type="button" class="btn-close">关闭</button>
+        </div>
+      </div>
+      <div id="photo" hidden>
+        <div class="photo-bar" id="photo-bar">
+          <button type="button" data-filter="none">原色</button>
+          <button type="button" data-filter="moon">月蓝冷调</button>
+          <button type="button" data-filter="frost">霜雪胶片</button>
+          <button type="button" data-filter="eclipse">日蚀高对比</button>
+          <button type="button" data-filter="dream">柔和梦境</button>
+          <label>视野 <input id="photo-fov" type="range" min="30" max="80" value="50" /></label>
+          <button type="button" id="btn-photo-hide">隐藏工具栏</button>
+          <button type="button" id="btn-photo-save">导出截图</button>
+          <button type="button" id="btn-photo-exit">退出拍照</button>
+        </div>
+      </div>
+      <div id="cutscene" hidden>
+        <div class="letterbox top"></div>
+        <div class="cut-card">
+          <strong id="cut-name"></strong>
+          <p id="cut-text"></p>
+          <button type="button" id="btn-cut-next">继续</button>
+          <button type="button" id="btn-cut-skip">跳过</button>
+        </div>
+        <div class="letterbox bot"></div>
+      </div>
+      <div id="tutorial" hidden>
+        <div class="tutorial-card">
+          <strong>新手引导</strong>
+          <p id="tut-text"></p>
+          <button type="button" id="btn-tut-skip">跳过教程</button>
+        </div>
+      </div>
       <div id="touch" hidden>
         <div id="stick"><i id="knob"></i></div>
         <div class="touch-look" id="lookzone"></div>
@@ -464,6 +557,21 @@ export class Overlay {
     click('#btn-pause', () => this.setMode('pause'));
     click('#btn-bag', () => this.onPanelClose && this.setMode('bag'));
     click('#btn-skills', () => this.setMode('skills'));
+    click('#btn-codex', () => { this.setMode('codex'); this.onCodexTab?.('ach'); });
+    click('#btn-quests', () => { this.setMode('quests'); this.onQuests?.(); });
+    click('#btn-photo', () => this.onPhotoFilter?.('open'));
+    click('#btn-pause-photo', () => this.onPhotoFilter?.('open'));
+    click('#btn-photo-hide', () => this.onPhotoHide?.());
+    click('#btn-photo-save', () => this.onPhotoSave?.());
+    click('#btn-photo-exit', () => this.onPhotoExit?.());
+    click('#btn-cut-next', () => this.onCutsceneNext?.());
+    click('#btn-cut-skip', () => this.onCutsceneSkip?.());
+    click('#btn-tut-skip', () => this.onTutorialSkip?.());
+    click('#btn-binds-reset', () => this.onResetBinds?.());
+    this.root.querySelectorAll<HTMLButtonElement>('[data-codex]').forEach((b) => b.addEventListener('click', () => this.onCodexTab?.(b.dataset.codex ?? 'ach')));
+    this.root.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((b) => b.addEventListener('click', () => this.onPhotoFilter?.(b.dataset.filter ?? 'none')));
+    this.root.querySelectorAll<HTMLButtonElement>('[data-settab]').forEach((b) => b.addEventListener('click', () => this.showSettingsTab(b.dataset.settab ?? 'base')));
+    (this.el('#photo-fov') as HTMLInputElement).addEventListener('input', (e) => this.onPhotoFov?.(Number((e.target as HTMLInputElement).value)));
     click('#btn-resume', () => this.onResume?.());
     click('#btn-save', () => this.onSave?.());
     click('#btn-pause-settings', () => {
@@ -491,6 +599,7 @@ export class Overlay {
       if (t.dataset.dlg === 'diff-relaxed') this.onDifficulty?.('relaxed');
       if (t.dataset.dlg === 'diff-normal') this.onDifficulty?.('normal');
       if (t.dataset.dlg === 'diff-eclipse') this.onDifficulty?.('eclipse');
+      if (t.dataset.dlg?.startsWith('side-')) this.onSide?.(t.dataset.dlg);
     });
 
     const q = this.el('#set-quality') as HTMLSelectElement;
@@ -499,6 +608,9 @@ export class Overlay {
     const sfx = this.el('#set-sfx') as HTMLInputElement;
     const shake = this.el('#set-shake') as HTMLInputElement;
     const diff = this.el('#set-diff') as HTMLSelectElement;
+    const shakeInt = this.el('#set-shake-int') as HTMLInputElement;
+    const dmgnum = this.el('#set-dmgnum') as HTMLInputElement;
+    const colorblind = this.el('#set-colorblind') as HTMLInputElement;
     const emit = () => {
       this.settings = {
         quality: q.value as Settings['quality'],
@@ -506,6 +618,9 @@ export class Overlay {
         music: Number(music.value),
         sfx: Number(sfx.value),
         shake: shake.checked,
+        shakeIntensity: Number(shakeInt.value),
+        damageNumbers: dmgnum.checked,
+        colorblind: colorblind.checked,
       };
       this.onSettings?.(this.settings);
       this.onDifficulty?.(diff.value);
@@ -516,6 +631,9 @@ export class Overlay {
     music.addEventListener('input', emit);
     sfx.addEventListener('input', emit);
     shake.addEventListener('change', emit);
+    shakeInt.addEventListener('input', emit);
+    dmgnum.addEventListener('change', emit);
+    colorblind.addEventListener('change', emit);
   }
 
   syncSettingsForm(): void {
@@ -524,6 +642,50 @@ export class Overlay {
     (this.el('#set-music') as HTMLInputElement).value = String(this.settings.music);
     (this.el('#set-sfx') as HTMLInputElement).value = String(this.settings.sfx);
     (this.el('#set-shake') as HTMLInputElement).checked = this.settings.shake;
+    (this.el('#set-shake-int') as HTMLInputElement).value = String(this.settings.shakeIntensity);
+    (this.el('#set-dmgnum') as HTMLInputElement).checked = this.settings.damageNumbers;
+    (this.el('#set-colorblind') as HTMLInputElement).checked = this.settings.colorblind;
+  }
+
+  showSettingsTab(tab: string): void {
+    this.el('#set-base').hidden = tab !== 'base';
+    this.el('#set-binds').hidden = tab !== 'binds';
+    this.el('#set-access').hidden = tab !== 'access';
+  }
+
+  renderBinds(rows: { action: string; label: string; key: string }[], note: string): void {
+    const list = this.el('#bind-list');
+    list.innerHTML = '';
+    for (const r of rows) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `${r.label} · ${r.key}`;
+      b.onclick = () => this.onRebind?.(r.action);
+      list.appendChild(b);
+    }
+    this.el('#bind-note').textContent = note;
+  }
+
+  renderCodex(count: string, html: string): void {
+    this.el('#codex-count').textContent = count;
+    this.el('#codex-list').innerHTML = html;
+  }
+
+  renderQuests(html: string): void {
+    this.el('#quest-list').innerHTML = html;
+  }
+
+  setCutscene(name: string, text: string): void {
+    this.el('#cut-name').textContent = name;
+    this.el('#cut-text').textContent = text;
+  }
+
+  setTutorial(text: string): void {
+    this.el('#tut-text').textContent = text;
+  }
+
+  setPhotoBar(hidden: boolean): void {
+    this.el('#photo-bar').hidden = hidden;
   }
 
   setDifficultyValue(value: string): void {

@@ -18,6 +18,8 @@ import { clampDungeon, generateDungeon, type DungeonPlan } from '../dungeon/gene
 import { buildDungeonScene, type DungeonScene } from '../dungeon/scene';
 import { hashSeed, randomSeedString } from '../dungeon/rng';
 import { animateFox, createMoonFox, type FoxRig } from '../entities/fox';
+import { ACHIEVEMENTS, BESTIARY, type BestiaryCount } from '../progress/codex';
+import { BIND_LABEL, DEFAULT_BINDS, keyName, loadBinds, rebind, saveBinds, type BindAction, type Keybinds } from '../core/binds';
 import { Atmosphere } from '../render/atmosphere';
 import { profileFor } from '../render/quality';
 import { RenderStack } from '../render/renderer';
@@ -48,7 +50,7 @@ export class Game {
   private bolts: Bolt[] = [];
   private drops: Drop[] = [];
 
-  private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' = 'title';
+  private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' | 'codex' | 'photo' | 'quests' | 'cutscene' | 'tutorial' = 'title';
   private px = 0;
   private pz = 4;
   private pyaw = 0;
@@ -122,6 +124,35 @@ export class Game {
   private shield = 0;
   private shieldMax = 0;
   private pendingNg = false;
+  private achievements: string[] = [];
+  private bestiary: Record<string, BestiaryCount> = {};
+  private sides: Record<string, number> = { sulan: 0, glenn: 0, luna: 0, stardust: 0 };
+  private shardsGot: string[] = [];
+  private cratesGot: string[] = [];
+  private tutorialDone = false;
+  private tutorialStep = 0;
+  private cutscenes: string[] = [];
+  private foxHeals = 0;
+  private perfectDodges = 0;
+  private shopDiscount = false;
+  private forgeKills = 0;
+  private toast = '';
+  private toastT = 0;
+  private binds: Keybinds = loadBinds();
+  private rebindAction: BindAction | null = null;
+  private bindNote = '';
+  private cutId = '';
+  private cutLines: { name: string; text: string }[] = [];
+  private cutIndex = 0;
+  private photoYaw = 0.4;
+  private photoPitch = 0.35;
+  private photoX = 0;
+  private photoY = 3;
+  private photoZ = 8;
+  private photoBarHidden = false;
+  private dummy!: THREE.Group;
+  private pickups: { id: string; kind: 'shard' | 'crate'; x: number; z: number; mesh: THREE.Object3D }[] = [];
+  private outlines: THREE.Mesh[] = [];
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.settings = loadSettings();
@@ -139,6 +170,9 @@ export class Game {
     this.dmg = new DamageLayer(uiRoot);
     this.fox = createMoonFox();
     this.scene.add(this.fox.root);
+    this.input.setBinds(this.binds);
+    this.makeWorldPickups();
+    this.makeDummy();
     this.spawnFoes();
     this.render.bindScene(this.scene);
     this.applySettings(this.settings);
@@ -186,7 +220,18 @@ export class Game {
           difficulty: this.difficulty,
           fox: true,
           rooms: this.dungeon?.rooms.length ?? 0,
+          achievements: ACHIEVEMENTS.length,
+          unlocked: this.achievements.length,
+          bestiary: BESTIARY.length,
+          feathers: FEATHERS.length,
+          sides: this.sides,
+          mode: this.mode,
+          tutorial: this.tutorialStep,
         }),
+        openCodex: () => { this.mode = 'codex'; this.ui.setMode('codex'); this.renderCodex('ach'); },
+        openPhoto: () => this.enterPhoto(),
+        openSettings: () => { this.ui.syncSettingsForm(); this.refreshBinds(); this.ui.setMode('settings'); },
+        skipIntro: () => { this.finishCutscene(); this.finishTutorial(false); },
       },
     };
   }
@@ -217,6 +262,19 @@ export class Game {
     this.ui.onDungeonStart = (seed) => this.enterDungeon(seed);
     this.ui.onPerk = (id) => this.choosePerk(id);
     this.ui.onEndlessStart = () => this.startEndless();
+    this.ui.onCodexTab = (tab) => this.renderCodex(tab);
+    this.ui.onPhotoFilter = (id) => this.onPhotoUi(id);
+    this.ui.onPhotoFov = (v) => { this.render.camera.fov = v; this.render.camera.updateProjectionMatrix(); };
+    this.ui.onPhotoHide = () => { this.photoBarHidden = !this.photoBarHidden; this.ui.setPhotoBar(this.photoBarHidden); };
+    this.ui.onPhotoSave = () => this.savePhoto();
+    this.ui.onPhotoExit = () => this.exitPhoto();
+    this.ui.onCutsceneNext = () => this.advanceCutscene();
+    this.ui.onCutsceneSkip = () => this.finishCutscene();
+    this.ui.onTutorialSkip = () => this.finishTutorial(false);
+    this.ui.onRebind = (action) => { this.rebindAction = action as BindAction; this.bindNote = '请按下新的按键'; this.refreshBinds(); };
+    this.ui.onResetBinds = () => { this.binds = { ...DEFAULT_BINDS }; saveBinds(this.binds); this.input.setBinds(this.binds); this.bindNote = '已恢复默认按键'; this.refreshBinds(); };
+    this.ui.onSide = (id) => this.handleSide(id);
+    this.ui.onQuests = () => this.renderQuestPanel();
     this.ui.onResume = () => {
       if (this.mode === 'dead') this.revive();
       else this.enterPlay();
@@ -308,7 +366,9 @@ export class Game {
     this.render.bindScene(this.scene);
     this.atmos.setQuality(s.quality, profile.shadows, profile.shadowSize);
     this.vfx.setQuality(s.quality);
-    this.cam.shakeEnabled = s.shake;
+    this.cam.shakeEnabled = s.shake && s.shakeIntensity > 0;
+    this.cam.shakeScale = s.shakeIntensity;
+    this.dmg.enabled = s.damageNumbers;
     this.audio.settings = s;
     this.audio.applyVolumes();
   }
@@ -324,6 +384,10 @@ export class Game {
     this.skills = {}; this.bag = []; this.weapon = rollItem('weapon', 1); this.amulet = null;
     this.potions = 2; this.shards = 0; this.quest = 1; this.feathers = [];
     this.forestKills = 0; this.cleared = false; this.lunar = 0; this.playTime = 0;
+    this.sides = { sulan: 0, glenn: 0, luna: 0, stardust: 0 };
+    this.shardsGot = []; this.cratesGot = []; this.tutorialDone = false; this.tutorialStep = 0;
+    this.cutscenes = []; this.foxHeals = 0; this.perfectDodges = 0; this.shopDiscount = false; this.forgeKills = 0;
+    this.achievements = []; this.bestiary = {};
     this.ngPlus = this.pendingNg ? this.ngPlus : 0;
     this.dungeonUnlocked = false; this.endlessUnlocked = false;
     this.inDungeon = false; this.endless = false;
@@ -352,6 +416,17 @@ export class Game {
     this.lastSeed = s.lastSeed ?? '';
     this.bestDungeonRooms = s.bestDungeonRooms ?? 0;
     this.clearedSeeds = s.clearedSeeds ?? [];
+    this.achievements = s.achievements ?? [];
+    this.bestiary = s.bestiary ?? {};
+    this.sides = s.sides ?? { sulan: 0, glenn: 0, luna: 0, stardust: 0 };
+    this.shardsGot = s.shardsGot ?? [];
+    this.cratesGot = s.cratesGot ?? [];
+    this.tutorialDone = s.tutorialDone ?? false;
+    this.cutscenes = s.cutscenes ?? [];
+    this.foxHeals = s.foxHeals ?? 0;
+    this.perfectDodges = s.perfectDodges ?? 0;
+    this.shopDiscount = s.shopDiscount ?? false;
+    if (s.binds) { this.binds = { ...DEFAULT_BINDS, ...s.binds } as Keybinds; this.input.setBinds(this.binds); }
     this.scale = scaleFor(this.difficulty, this.ngPlus);
     this.ui.setDifficultyValue(this.difficulty);
     this.ui.cleared = this.cleared;
@@ -375,6 +450,11 @@ export class Game {
       difficulty: this.difficulty, ngPlus: this.ngPlus,
       dungeonUnlocked: this.dungeonUnlocked, endlessUnlocked: this.endlessUnlocked,
       lastSeed: this.lastSeed, bestDungeonRooms: this.bestDungeonRooms, clearedSeeds: this.clearedSeeds,
+      achievements: this.achievements, bestiary: this.bestiary, sides: this.sides,
+      shardsGot: this.shardsGot, cratesGot: this.cratesGot, tutorialDone: this.tutorialDone,
+      cutscenes: this.cutscenes, foxHeals: this.foxHeals, perfectDodges: this.perfectDodges,
+      shopDiscount: this.shopDiscount, binds: this.binds,
+      shakeIntensity: this.settings.shakeIntensity, damageNumbers: this.settings.damageNumbers, colorblind: this.settings.colorblind,
     };
     writeSave(data);
     this.ui.hasSave = true;
@@ -418,22 +498,29 @@ export class Game {
     if (this.fpsAcc >= 0.4) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
     this.input.sampleMove();
     const i = this.input.intents;
+    if (this.rebindAction) this.captureRebind();
     if (i.pause) {
-      if (this.mode === 'play') { this.mode = 'pause'; this.ui.setMode('pause'); }
+      if (this.mode === 'cutscene') this.finishCutscene();
+      else if (this.mode === 'photo') this.exitPhoto();
+      else if (this.mode === 'play' || this.mode === 'tutorial') { this.mode = 'pause'; this.ui.setMode('pause'); }
       else if (this.mode === 'pause') this.enterPlay();
     }
-    if (this.mode === 'play') {
+    if (this.mode === 'play' || this.mode === 'tutorial') {
       if (i.skills) this.openSkills();
       if (i.bag) this.openBag();
       if (i.potion) this.drink();
+      if (i.codex) { this.mode = 'codex'; this.ui.setMode('codex'); this.renderCodex('ach'); }
+      if (i.photo) this.enterPhoto();
       this.acc += dt;
       while (this.acc >= STEP) { this.simulate(STEP); this.acc -= STEP; }
+    } else if (this.mode === 'photo') {
+      this.updatePhoto(dt);
     } else {
       animateHeroine(this.heroine, this.time, false, 0, 0, 0.1);
     }
     const target = new THREE.Vector3(this.px, 0, this.pz);
     const lock = this.lockTarget();
-    this.cam.update(this.render.camera, target, lock ? new THREE.Vector3(lock.x, 1.2, lock.z) : null, dt, this.time, this.mode === 'title');
+    if (this.mode !== 'photo') this.cam.update(this.render.camera, target, lock ? new THREE.Vector3(lock.x, 1.2, lock.z) : null, dt, this.time, this.mode === 'title');
     const fog = biomeFog(this.region);
     this.atmos.setBiome(fog.color, fog.density, this.scene);
     this.atmos.update(dt, target, this.scene);
@@ -443,6 +530,7 @@ export class Game {
     this.heroine.root.rotation.y = this.pyaw;
     this.syncWorld();
     this.syncFox();
+    this.syncOutlines();
     this.render.render(this.scene);
     this.drawUi();
     this.dmg.update(dt, this.render.camera, innerWidth, innerHeight);
@@ -454,6 +542,11 @@ export class Game {
     if (this.hitstop > 0) { this.hitstop -= dt; return; }
     this.bannerT = Math.max(0, this.bannerT - dt);
     if (this.bannerT <= 0) this.banner = '';
+    this.toastT = Math.max(0, this.toastT - dt);
+    this.tickTutorial();
+    this.collectSidePickups();
+    this.noteEncounters();
+    this.maybeBossCutscene();
     this.skillCd = Math.max(0, this.skillCd - dt);
     this.comboT = Math.max(0, this.comboT - dt);
     if (this.comboT <= 0) this.combo = 0;
@@ -558,6 +651,8 @@ export class Game {
   private beginAttack(kind: 'light' | 'heavy'): void {
     if (kind === 'light') {
       this.combo = this.comboT > 0 ? Math.min(3, this.combo + 1) : 1;
+      if (this.combo >= 3) this.unlock('combo3');
+      if (this.tutorialStep === 2) this.tutorialStep = 3;
       this.comboT = 0.55;
       this.action = 'atk-light';
     } else {
@@ -576,6 +671,11 @@ export class Game {
     this.stamDelay = 0.35;
     this.audio.dodge();
     if (this.perkDodgeHeal) this.hp = Math.min(this.stats.maxHp, this.hp + 6);
+    if (this.foes.some((f) => f.alive && (f.state === 'windup' || f.state === 'lunge' || f.telegraph) && Math.hypot(f.x - this.px, f.z - this.pz) < 5)) {
+      this.perfectDodges++;
+      if (this.perfectDodges >= 5) this.unlock('dodge5');
+    }
+    if (this.tutorialStep === 3) this.tutorialStep = 4;
   }
 
   private beginSkill(): void {
@@ -583,6 +683,7 @@ export class Game {
     this.skillCd = this.stats.cycloneCd * this.perkCd;
     this.stamina -= 24; this.stamDelay = 0.4;
     this.audio.skill();
+    if (this.tutorialStep === 4) this.tutorialStep = 5;
   }
 
   private beginUlt(): void { this.action = 'ult'; this.actionT = 0; this.lunar = 0; }
@@ -648,13 +749,18 @@ export class Game {
     if (f.kind === 'boss1') this.lightTower(2, '冰湖灯塔重燃');
     if (f.kind === 'boss2') this.lightTower(3, '林间灯塔重燃');
     if (f.kind === 'boss3') this.lightTower(5, '终焉灯塔重燃');
-    if (f.kind === 'gargoyle' && !this.foes.some((x) => x.kind === 'gargoyle' && x.alive)) this.lightTower(4, '神殿灯塔重燃');
+    if (f.kind === 'gargoyle' && !this.foes.some((x) => x.kind === 'gargoyle' && x.alive && x.region !== 'dungeon')) this.lightTower(4, '神殿灯塔重燃');
+    this.noteKill(f);
   }
 
   private lightTower(id: number, text: string): void {
     setLighthouseLit(this.world, id, true);
     this.banner = text; this.bannerT = 2.8;
     this.audio.chime();
+    if (id === 1) this.unlock('light1');
+    if (id === 3) this.unlock('light3');
+    if (id === 5) this.unlock('light5');
+    if (this.world.lights.every((l) => l.lit)) this.playCutscene('finale');
     this.persist();
   }
 
@@ -663,6 +769,8 @@ export class Game {
     while (this.xp >= xpForLevel(this.level)) {
       this.xp -= xpForLevel(this.level);
       this.level++;
+      if (this.level >= 5) this.unlock('level5');
+      if (this.level >= 10) this.unlock('level10');
       this.skillPoints++;
       this.refreshStats();
       this.hp = this.stats.maxHp;
@@ -962,6 +1070,9 @@ export class Game {
     this.bannerT = 2;
     this.audio.pickup();
     const n = this.feathers.length;
+    if (n >= 10) this.unlock('feather10');
+    if (n >= 20) this.unlock('feather20');
+    if (n >= 30) this.unlock('feather30');
     if ([5, 10, 15, 20, 25, 30].includes(n)) {
       this.gold += n * 4;
       this.potions += 1;
@@ -1054,13 +1165,14 @@ export class Game {
         { id: 'diff-relaxed', label: '轻松' },
         { id: 'diff-normal', label: '普通' },
         { id: 'diff-eclipse', label: '月蚀' },
+        { id: 'side-sulan', label: this.sideLabel('sulan', '旧日灯油') },
       ]);
     } else if (id === 'glenn') {
-      this.ui.setDialogue('铁匠·格林', '把武器或护符交给我，我能用金币和碎片把它打得更亮。', [{ id: 'forge', label: '打开锻造' }]);
+      this.ui.setDialogue('铁匠·格林', '把武器或护符交给我，我能用金币和碎片把它打得更亮。', [{ id: 'forge', label: '打开锻造' }, { id: 'side-glenn', label: this.sideLabel('glenn', '霜钢试炼') }]);
     } else if (id === 'luna') {
-      this.ui.setDialogue('行商·露娜', '雪原路上什么都缺。药水、装备匣和碎片，价钱公道。', [{ id: 'shop', label: '看看货物' }]);
+      this.ui.setDialogue('行商·露娜', `雪原路上什么都缺。药水、装备匣和碎片，价钱公道。${this.shopDiscount ? '你找回货箱后，商店永久八五折。' : ''}`, [{ id: 'shop', label: '看看货物' }, { id: 'side-luna', label: this.sideLabel('luna', '迷失货箱') }]);
     } else {
-      this.ui.setDialogue('星象学者·星尘', `你已拾起 ${this.feathers.length} 片月羽。三十片齐聚时，银月会重新认得回家的路。`);
+      this.ui.setDialogue('星象学者·星尘', `你已拾起 ${this.feathers.length} 片月羽。三十片齐聚时，银月会重新认得回家的路。`, [{ id: 'side-stardust', label: this.sideLabel('stardust', '地牢星图') }]);
     }
     this.ui.setMode('dialogue');
   }
@@ -1136,9 +1248,10 @@ export class Game {
   }
 
   private buy(kind: string): void {
-    if (kind === 'potion' && this.gold >= 18) { this.gold -= 18; this.potions++; }
-    if (kind === 'crate' && this.gold >= 40) { this.gold -= 40; this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, 0.15)); }
-    if (kind === 'shard' && this.gold >= 25) { this.gold -= 25; this.shards++; }
+    const mul = this.shopDiscount ? 0.85 : 1;
+    if (kind === 'potion' && this.gold >= Math.ceil(18 * mul)) { this.gold -= Math.ceil(18 * mul); this.potions++; }
+    if (kind === 'crate' && this.gold >= Math.ceil(40 * mul)) { this.gold -= Math.ceil(40 * mul); this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, 0.15)); }
+    if (kind === 'shard' && this.gold >= Math.ceil(25 * mul)) { this.gold -= Math.ceil(25 * mul); this.shards++; }
     this.banner = `金币 ${this.gold}`;
     this.bannerT = 1.2;
   }
@@ -1155,6 +1268,8 @@ export class Game {
     this.gold -= cost;
     this.shards -= 1;
     item.upgrade++;
+    if (item.upgrade >= 3) this.unlock('forge3');
+    if (item.upgrade >= 5) this.unlock('forge5');
     this.refreshStats();
     this.banner = `${item.name} 强化至 +${item.upgrade}`;
     this.bannerT = 1.6;
@@ -1177,6 +1292,7 @@ export class Game {
   }
 
   private toggleLock(): void {
+    if (this.tutorialStep === 5) this.tutorialStep = 6;
     if (this.lockId) { this.lockId = null; return; }
     let best: Foe | null = null;
     let bestD = 18;
@@ -1194,7 +1310,8 @@ export class Game {
 
   private showTelegraph(f: Foe, kind: 'ring' | 'line' | 'circle'): void {
     this.clearTelegraph(f);
-    f.telegraph = makeTelegraph(kind, isBoss(f.kind) ? 0xff9aa8 : 0x8fd0ff);
+    const color = this.settings.colorblind ? (isBoss(f.kind) ? 0xffc14a : 0x3df0ff) : (isBoss(f.kind) ? 0xff9aa8 : 0x8fd0ff);
+    f.telegraph = makeTelegraph(kind, color);
     this.scene.add(f.telegraph);
   }
 
@@ -1240,7 +1357,7 @@ export class Game {
       if (this.pendingNg) this.beginNgPlusRun();
       else this.resetRun();
       this.pendingNg = false;
-      this.enterPlay();
+      this.playCutscene('opening');
       this.persist();
       return;
     }
@@ -1266,6 +1383,7 @@ export class Game {
     this.bag = keep.bag; this.weapon = keep.weapon; this.amulet = keep.amulet;
     this.potions = keep.potions; this.shards = keep.shards; this.feathers = keep.feathers;
     this.ngPlus = keep.ngPlus;
+    this.unlock('ngplus');
     this.cleared = true;
     this.scale = scaleFor(this.difficulty, this.ngPlus);
     this.refreshStats();
@@ -1351,6 +1469,10 @@ export class Game {
   }
 
   private leaveDungeon(): void {
+    if (this.dungeon && !this.foes.some((f) => f.id.startsWith('dung-elite') && f.alive)) {
+      this.unlock('dungeon');
+      if (this.sides.stardust === 1) this.sides.stardust = 2;
+    }
     if (this.dungeon && this.chestOpened && !this.foes.some((f) => f.region === 'dungeon' && f.alive)) {
       if (!this.clearedSeeds.includes(this.dungeon.seed)) this.clearedSeeds.push(this.dungeon.seed);
     }
@@ -1385,6 +1507,8 @@ export class Game {
 
   private nextWave(): void {
     this.wave += 1;
+    if (this.wave >= 5) this.unlock('endless5');
+    if (this.wave >= 10) this.unlock('endless10');
     this.waveTime = 0;
     const elite = this.wave % 5 === 0;
     const count = elite ? 3 : 2 + Math.min(6, this.wave);
@@ -1478,6 +1602,8 @@ export class Game {
       this.hp = Math.min(this.stats.maxHp, this.hp + heal);
       this.foxCd = 18;
       this.foxHop = 0.45;
+      this.foxHeals++;
+      if (this.foxHeals >= 5) this.unlock('foxheal5');
       this.audio.heal();
       this.dmg.spawn(this.px, 2.1, this.pz, `+${heal}`, false, true);
       this.vfx.burst(this.px, 1.2, this.pz, 0x8dffb0, 8);
@@ -1516,6 +1642,342 @@ export class Game {
     this.enterPlay();
   }
 
+  private unlock(id: string): void {
+    if (this.achievements.includes(id)) return;
+    const def = ACHIEVEMENTS.find((a) => a.id === id);
+    if (!def) return;
+    this.achievements.push(id);
+    this.toast = `成就解锁：${def.name}`;
+    this.toastT = 2.4;
+    this.audio.chime();
+  }
+
+  private noteKill(f: Foe): void {
+    const row = this.bestiary[f.kind] ?? { seen: 0, kills: 0 };
+    row.kills++;
+    this.bestiary[f.kind] = row;
+    this.unlock('first_kill');
+    if (f.kind === 'boss1') this.unlock('boss1');
+    if (f.kind === 'boss2') this.unlock('boss2');
+    if (f.kind === 'boss3') this.unlock('boss3');
+    if (isBoss(f.kind) && this.difficulty === 'eclipse') this.unlock('eclipse_boss');
+    if ((f.kind === 'shield' || f.kind === 'gargoyle') && this.sides.glenn === 1) {
+      this.forgeKills++;
+    }
+  }
+
+  private noteEncounters(): void {
+    for (const f of this.foes) {
+      if (!f.alive) continue;
+      if (Math.hypot(f.x - this.px, f.z - this.pz) > 16) continue;
+      const row = this.bestiary[f.kind] ?? { seen: 0, kills: 0 };
+      if (row.seen === 0) row.seen = 1;
+      this.bestiary[f.kind] = row;
+    }
+  }
+
+  private renderCodex(tab: string): void {
+    if (tab === 'ach') {
+      const html = ACHIEVEMENTS.map((a) => `<div class="item-row"><span>${this.achievements.includes(a.id) ? '◆' : '◇'} ${a.name} · ${a.desc}</span></div>`).join('');
+      this.ui.renderCodex(`成就 ${this.achievements.length}/${ACHIEVEMENTS.length}`, html);
+    } else if (tab === 'best') {
+      const html = BESTIARY.map((b) => {
+        const c = this.bestiary[b.kind];
+        if (!c?.seen) return `<div class="item-row"><span>？？？ · 尚未遭遇</span></div>`;
+        return `<div class="item-row"><span>${b.name} · 遭遇 ${c.seen} · 击败 ${c.kills}<br>${b.stats}<br>${b.pattern}<br>对策：${b.tip}<br>${b.lore}</span></div>`;
+      }).join('');
+      this.ui.renderCodex('敌人图鉴', html);
+    } else {
+      const html = FEATHERS.map((f) => {
+        const got = this.feathers.includes(f.id);
+        return `<div class="item-row"><span>${REGION_NAME[f.region]} · ${got ? f.name : '？？？'}<br>${got ? f.lore : '尚未拾起这片月羽。'}</span></div>`;
+      }).join('');
+      this.ui.renderCodex(`月羽 ${this.feathers.length}/30`, html);
+    }
+  }
+
+  private refreshBinds(): void {
+    const rows = (Object.keys(BIND_LABEL) as BindAction[]).map((action) => ({ action, label: BIND_LABEL[action], key: keyName(this.binds[action]) }));
+    this.ui.renderBinds(rows, this.bindNote);
+  }
+
+  private rebindArmed = false;
+
+  private captureRebind(): void {
+    if (this.rebindArmed) return;
+    this.rebindArmed = true;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      if (!this.rebindAction) return;
+      const result = rebind(this.binds, this.rebindAction, e.code);
+      this.binds = result.binds;
+      this.input.setBinds(this.binds);
+      this.bindNote = result.swapped ? `按键冲突，已与「${BIND_LABEL[result.swapped]}」交换` : '按键已更新';
+      this.rebindAction = null;
+      this.rebindArmed = false;
+      window.removeEventListener('keydown', onKey, true);
+      this.refreshBinds();
+    };
+    window.addEventListener('keydown', onKey, true);
+  }
+
+  private enterPhoto(): void {
+    this.mode = 'photo';
+    this.photoX = this.render.camera.position.x;
+    this.photoY = this.render.camera.position.y;
+    this.photoZ = this.render.camera.position.z;
+    this.photoYaw = this.cam.yaw;
+    this.photoPitch = this.cam.pitch;
+    this.photoBarHidden = false;
+    this.ui.setPhotoBar(false);
+    this.ui.setMode('photo');
+  }
+
+  private exitPhoto(): void {
+    document.getElementById('gl')?.classList.remove('filter-moon', 'filter-frost', 'filter-eclipse', 'filter-dream');
+    this.enterPlay();
+  }
+
+  private onPhotoUi(id: string): void {
+    if (id === 'open') { this.enterPhoto(); return; }
+    const canvas = document.getElementById('gl');
+    canvas?.classList.remove('filter-moon', 'filter-frost', 'filter-eclipse', 'filter-dream');
+    if (id !== 'none') canvas?.classList.add(`filter-${id}`);
+  }
+
+  private updatePhoto(dt: number): void {
+    const i = this.input.intents;
+    this.photoYaw -= i.lookDX * 0.005;
+    this.photoPitch = clamp(this.photoPitch + i.lookDY * 0.004, -0.2, 1.2);
+    const speed = 8 * dt;
+    this.photoX += (i.moveX * Math.cos(this.photoYaw) + i.moveZ * Math.sin(this.photoYaw)) * speed;
+    this.photoZ += (-i.moveX * Math.sin(this.photoYaw) + i.moveZ * Math.cos(this.photoYaw)) * speed;
+    this.photoY = clamp(this.photoY - i.zoom * 0.4, 0.6, 18);
+    const cam = this.render.camera;
+    cam.position.set(this.photoX, this.photoY, this.photoZ);
+    cam.lookAt(this.photoX + Math.sin(this.photoYaw) * 4, this.photoY - Math.sin(this.photoPitch), this.photoZ + Math.cos(this.photoYaw) * 4);
+  }
+
+  private savePhoto(): void {
+    const url = this.render.renderer.domElement.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'moonfeather-photo.png';
+    a.click();
+    this.unlock('photo');
+  }
+
+  private playCutscene(id: string): void {
+    if (this.cutscenes.includes(id) && id !== 'opening') return;
+    const scripts: Record<string, { name: string; text: string }[]> = {
+      opening: [
+        { name: '旁白', text: '月蚀吞没了雪原的灯火。月光少女在营地醒来，银月只剩一线微光。' },
+        { name: '营地长老·苏澜', text: '去吧。先学会在雪里站稳，再把失落的灯一盏盏点回来。' },
+      ],
+      boss1: [{ name: '冰冠守卫·霜穹', text: '冰湖不欢迎持刃的旅人。灯火若要重燃，先踏过我的冠冕。' }],
+      boss2: [{ name: '蚀羽林主·幽翎', text: '林中的羽会记住每一个闯入者。你听见风了吗？那是审判。' }],
+      boss3: [{ name: '暗月仲裁者', text: '五座灯塔都指向这里。银月与月蚀，只能留下一个。' }],
+      finale: [{ name: '旁白', text: '五座月光灯塔重新亮起。雪原的长夜退开，银月终于认得回家的路。' }],
+    };
+    this.cutId = id;
+    this.cutLines = scripts[id] ?? [];
+    this.cutIndex = 0;
+    if (!this.cutLines.length) return;
+    this.mode = 'cutscene';
+    this.ui.setCutscene(this.cutLines[0].name, this.cutLines[0].text);
+    this.ui.setMode('cutscene');
+  }
+
+  private advanceCutscene(): void {
+    this.cutIndex++;
+    if (this.cutIndex >= this.cutLines.length) this.finishCutscene();
+    else this.ui.setCutscene(this.cutLines[this.cutIndex].name, this.cutLines[this.cutIndex].text);
+  }
+
+  private finishCutscene(): void {
+    if (this.cutId && !this.cutscenes.includes(this.cutId)) this.cutscenes.push(this.cutId);
+    const wasOpening = this.cutId === 'opening';
+    this.cutId = '';
+    if (wasOpening && !this.tutorialDone) this.startTutorial();
+    else this.enterPlay();
+  }
+
+  private startTutorial(): void {
+    this.tutorialStep = 1;
+    this.mode = 'tutorial';
+    this.ui.setTutorial('第一步：用 WASD 或摇杆移动，并转动视角。');
+    this.ui.setMode('tutorial');
+  }
+
+  private tickTutorial(): void {
+    if (this.mode !== 'tutorial') return;
+    if (this.tutorialStep === 1 && Math.hypot(this.input.intents.moveX, this.input.intents.moveZ) > 0.2) this.tutorialStep = 2;
+    if (this.tutorialStep === 2 && this.dummy && dist2(this.px, this.pz, this.dummy.position.x, this.dummy.position.z) < 16 && (this.input.intents.light || this.input.intents.heavy)) this.tutorialStep = 3;
+    const texts = [
+      '',
+      '第一步：用 WASD 或摇杆移动，并转动视角。',
+      '第二步：对训练场的寒霜木偶进行轻攻击与重攻击连段。',
+      '第三步：在木偶出手或靠近时闪避，感受无敌帧。',
+      '第四步：施放月羽旋风。',
+      '第五步：锁定寒霜木偶。',
+      '第六步：靠近营地灯塔或长老并交互。',
+    ];
+    this.ui.setTutorial(texts[this.tutorialStep] ?? texts[1]);
+    if (this.tutorialStep >= 6 && (dist2(this.px, this.pz, 8.5, -6.5) < 64 || dist2(this.px, this.pz, -4.2, 3.1) < 36) && this.input.intents.interact) {
+      this.finishTutorial(true);
+    }
+  }
+
+  private finishTutorial(reward: boolean): void {
+    this.tutorialDone = true;
+    if (reward) {
+      this.gold += 30;
+      this.potions += 1;
+      this.banner = '教程完成：获得金币与药水';
+      this.bannerT = 2;
+    }
+    this.enterPlay();
+    this.persist();
+  }
+
+  private makeDummy(): void {
+    const g = new THREE.Group();
+    g.position.set(2.2, 0, 12);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.45, 1.4, 7), new THREE.MeshStandardMaterial({ color: 0xb9d4ea, roughness: 0.4 }));
+    body.position.y = 0.8;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshStandardMaterial({ color: 0xdff3ff, emissive: 0x7ec8ff, emissiveIntensity: 0.4 }));
+    head.position.y = 1.7;
+    g.add(body, head);
+    this.scene.add(g);
+    this.dummy = g;
+  }
+
+  private makeWorldPickups(): void {
+    const shards = [['shard-1', -6, 52], ['shard-2', 8, 64], ['shard-3', -14, 78]] as const;
+    const crates = [['crate-1', 80, 74], ['crate-2', 100, 90], ['crate-3', 114, 108]] as const;
+    for (const [id, x, z] of shards) {
+      const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), new THREE.MeshStandardMaterial({ color: 0xb9e7ff, emissive: 0x7ec8ff, emissiveIntensity: 1 }));
+      mesh.position.set(x, 0.5, z);
+      this.scene.add(mesh);
+      this.pickups.push({ id, kind: 'shard', x, z, mesh });
+    }
+    for (const [id, x, z] of crates) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.5, 0.55), new THREE.MeshStandardMaterial({ color: 0xc9a46a, roughness: 0.6 }));
+      mesh.position.set(x, 0.3, z);
+      this.scene.add(mesh);
+      this.pickups.push({ id, kind: 'crate', x, z, mesh });
+    }
+  }
+
+  private collectSidePickups(): void {
+    for (const p of this.pickups) {
+      p.mesh.rotation.y += 0.02;
+      const taken = p.kind === 'shard' ? this.shardsGot.includes(p.id) : this.cratesGot.includes(p.id);
+      p.mesh.visible = !taken && !this.inDungeon;
+      if (taken || this.inDungeon) continue;
+      if (dist2(this.px, this.pz, p.x, p.z) > 2.2) continue;
+      if (p.kind === 'shard' && this.sides.sulan >= 1) {
+        this.shardsGot.push(p.id);
+        this.banner = `冰晶星屑 ${this.shardsGot.length}/3`;
+        this.bannerT = 1.4;
+      }
+      if (p.kind === 'crate' && this.sides.luna >= 1) {
+        this.cratesGot.push(p.id);
+        this.banner = `月光商箱 ${this.cratesGot.length}/3`;
+        this.bannerT = 1.4;
+      }
+    }
+  }
+
+  private sideLabel(id: string, name: string): string {
+    const s = this.sides[id] ?? 0;
+    if (s >= 3) return `${name}（已完成）`;
+    if (s === 2) return `交付·${name}`;
+    if (s === 1) return `${name}（进行中）`;
+    return `支线·${name}`;
+  }
+
+  private handleSide(id: string): void {
+    const key = id.replace('side-', '');
+    const state = this.sides[key] ?? 0;
+    if (state === 0) {
+      this.sides[key] = 1;
+      this.banner = '支线已接取';
+      this.bannerT = 1.6;
+      this.enterPlay();
+      return;
+    }
+    if (state >= 3) { this.enterPlay(); return; }
+    const ready = (key === 'sulan' && this.shardsGot.length >= 3)
+      || (key === 'glenn' && this.forgeKills >= 5 && ((this.weapon?.upgrade ?? 0) >= 2 || (this.amulet?.upgrade ?? 0) >= 2))
+      || (key === 'luna' && this.cratesGot.length >= 3)
+      || (key === 'stardust' && state === 2);
+    if (!ready) {
+      this.banner = '支线尚未完成';
+      this.bannerT = 1.6;
+      this.enterPlay();
+      return;
+    }
+    this.sides[key] = 3;
+    if (key === 'sulan') {
+      this.gainXp(40); this.gold += 35;
+      this.bag.push(rollItem('amulet', this.level, 0.2, this.ngPlus, 'fine'));
+    } else if (key === 'glenn') {
+      this.shards += 3;
+      this.bag.push(rollItem('weapon', this.level + 1, 0.4, this.ngPlus, 'epic'));
+    } else if (key === 'luna') {
+      this.gold += 80;
+      this.shopDiscount = true;
+    } else {
+      this.bag.push(rollItem('amulet', this.level + 2, 0.5, this.ngPlus, 'legend'));
+      this.skillPoints += 1;
+    }
+    if (Object.values(this.sides).every((v) => v >= 3)) this.unlock('sides');
+    this.banner = '支线完成，奖励已发放';
+    this.bannerT = 2;
+    this.persist();
+    this.enterPlay();
+  }
+
+  private maybeBossCutscene(): void {
+    if (this.mode !== 'play') return;
+    if (this.region === 'lake' && this.pz > 78) this.playCutscene('boss1');
+    if (this.region === 'forest' && Math.hypot(this.px - 96, this.pz - 100) < 16) this.playCutscene('boss2');
+    if (this.region === 'arena' && this.pz > 240) this.playCutscene('boss3');
+  }
+
+  private syncOutlines(): void {
+    for (const m of this.outlines) this.scene.remove(m);
+    this.outlines = [];
+    if (!this.settings.colorblind) return;
+    for (const f of this.foes) {
+      if (!f.alive || !f.root.visible) continue;
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(f.radius + 0.15, f.radius + 0.38, 16),
+        new THREE.MeshBasicMaterial({ color: isBoss(f.kind) ? 0xffc14a : 0x3df0ff, side: THREE.DoubleSide, transparent: true, opacity: 0.9 }),
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(f.x, 0.08, f.z);
+      this.scene.add(ring);
+      this.outlines.push(ring);
+    }
+  }
+
+  private renderQuestPanel(): void {
+    const side = (id: string, title: string, detail: string) => {
+      const s = this.sides[id] ?? 0;
+      const state = s >= 3 ? '已完成' : s === 2 ? '可交付' : s === 1 ? '进行中' : '未接取';
+      return `<div class="item-row"><span>${title} · ${state}<br>${detail}</span></div>`;
+    };
+    this.ui.renderQuests(`
+      <div class="item-row"><span>主线 · ${this.ui.questText(Math.min(this.quest, 8))}</span></div>
+      ${side('sulan', '旧日灯油', `冰晶星屑 ${this.shardsGot.length}/3`)}
+      ${side('glenn', '霜钢试炼', `盾卫或石像鬼 ${this.forgeKills}/5，装备强化至 +2`)}
+      ${side('luna', '迷失货箱', `月光商箱 ${this.cratesGot.length}/3`)}
+      ${side('stardust', '地牢星图', '进入种子地牢并击败精英守卫')}
+    `);
+  }
+
   private drawUi(): void {
     const lock = this.lockTarget();
     const boss = this.foes.find((f) => (isBoss(f.kind) || f.id.startsWith('dung-elite') || f.id.startsWith('wave-elite')) && f.alive && Math.hypot(f.x - this.px, f.z - this.pz) < 20 && (this.inDungeon ? f.region === 'dungeon' : this.endless ? f.region === 'endless' : regionAt(f.x, f.z) === this.region));
@@ -1537,6 +1999,8 @@ export class Game {
       prompt, lockName: lock?.name ?? '', objective: this.ui.questText(Math.min(this.quest, 8)),
       level: this.level, gold: this.gold, potions: this.potions, feathers: this.feathers.length,
       runInfo: this.runInfo(),
+      gamepad: this.input.gamepadActive,
+      toast: this.toastT > 0 ? this.toast : '',
     });
     this.ui.drawMinimap(
       { x: this.px, z: this.pz, yaw: this.pyaw },

@@ -9,6 +9,7 @@ export class CameraRig {
   private look = new THREE.Vector3();
   private desired = new THREE.Vector3();
   shakeEnabled = true;
+  shakeScale = 1;
 
   addTrauma(v: number): void {
     if (!this.shakeEnabled) return;
@@ -49,7 +50,7 @@ export class CameraRig {
     camera.position.z = damp(camera.position.z, this.desired.z, 8, dt);
 
     this.trauma = Math.max(0, this.trauma - dt * 1.6);
-    const shake = this.trauma * this.trauma;
+    const shake = this.trauma * this.trauma * this.shakeScale;
     const ox = Math.sin(time * 37.1) * shake * 0.28;
     const oy = Math.cos(time * 29.4) * shake * 0.18;
     camera.position.x += ox;

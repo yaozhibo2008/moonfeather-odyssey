@@ -18,14 +18,14 @@ canvas#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block
 #ui { position: fixed; inset: 0; pointer-events: none; }
 #ui button, #ui select, #ui input, #ui .panel, #ui .title-card, #ui .dialogue-card, #touch { pointer-events: auto; }
 
-#title, #pause, #settings, #help, #dead, #bag, #skills, #shop, #forge, #travel, #victory, #diff, #dungeon, #perk, #endless, #board {
+#title, #pause, #settings, #help, #dead, #bag, #skills, #shop, #forge, #travel, #victory, #diff, #dungeon, #perk, #endless, #board, #codex, #quests {
   position: absolute; inset: 0; display: grid; place-items: center;
   background: linear-gradient(180deg, rgba(8,12,22,0.18), rgba(8,12,22,0.55));
 }
 @media (min-width: 900px) {
   #title { place-items: center start; padding-left: 7vw; }
 }
-#title[hidden], #pause[hidden], #settings[hidden], #help[hidden], #dialogue[hidden], #dead[hidden], #bag[hidden], #skills[hidden], #shop[hidden], #forge[hidden], #travel[hidden], #victory[hidden], #diff[hidden], #dungeon[hidden], #perk[hidden], #endless[hidden], #board[hidden], #hud[hidden], #touch[hidden], #banner[hidden], #prompt[hidden], #lock-name[hidden], #fps[hidden], #bossbar[hidden], #runinfo[hidden] {
+#title[hidden], #pause[hidden], #settings[hidden], #help[hidden], #dialogue[hidden], #dead[hidden], #bag[hidden], #skills[hidden], #shop[hidden], #forge[hidden], #travel[hidden], #victory[hidden], #diff[hidden], #dungeon[hidden], #perk[hidden], #endless[hidden], #board[hidden], #codex[hidden], #quests[hidden], #photo[hidden], #cutscene[hidden], #tutorial[hidden], #hud[hidden], #touch[hidden], #banner[hidden], #prompt[hidden], #lock-name[hidden], #fps[hidden], #bossbar[hidden], #runinfo[hidden], #pad[hidden], #toast[hidden], #photo-bar[hidden], #set-base[hidden], #set-binds[hidden], #set-access[hidden] {
   display: none !important;
 }
 
@@ -63,6 +63,22 @@ label.row { flex-direction: row; align-items: center; gap: 8px; }
 #objective, #meta, #runinfo { margin-top: 6px; font-size: 13px; color: var(--ink); text-shadow: 0 1px 8px #000; }
 .perk-row { display: flex; flex-direction: column; gap: 8px; }
 .perk-row button { text-align: left; min-height: 52px; }
+.tab-row { display: flex; gap: 6px; flex-wrap: wrap; }
+#codex-list, #quest-list, #bind-list { max-height: 46vh; overflow: auto; }
+#pad { position: absolute; left: 50%; bottom: calc(12px + var(--safe-b)); transform: translateX(-50%); font-size: 12px; color: var(--muted); }
+#toast { position: absolute; left: 50%; top: 28%; transform: translateX(-50%); padding: 8px 14px; background: var(--panel); border: 1px solid var(--accent); }
+#photo { position: absolute; inset: 0; pointer-events: none; }
+.photo-bar { pointer-events: auto; position: absolute; left: 12px; right: 12px; bottom: calc(12px + var(--safe-b)); display: flex; flex-wrap: wrap; gap: 6px; background: var(--panel); border: 1px solid var(--line); padding: 8px; }
+#cutscene { position: absolute; inset: 0; }
+.letterbox { position: absolute; left: 0; right: 0; height: 12vh; background: #05070d; }
+.letterbox.top { top: 0; }
+.letterbox.bot { bottom: 0; }
+.cut-card, .tutorial-card { pointer-events: auto; position: absolute; left: 50%; bottom: 14vh; transform: translateX(-50%); width: min(640px, calc(100vw - 24px)); background: var(--panel); border: 1px solid var(--line); padding: 16px; }
+.tutorial-card { bottom: auto; top: 18%; }
+canvas#gl.filter-moon { filter: saturate(0.85) hue-rotate(18deg) brightness(0.95); }
+canvas#gl.filter-frost { filter: contrast(0.92) brightness(1.08) saturate(0.7); }
+canvas#gl.filter-eclipse { filter: contrast(1.35) saturate(1.15); }
+canvas#gl.filter-dream { filter: brightness(1.08) saturate(0.8) blur(0.4px); }
 .item-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 6px 0; font-size: 13px; }
 #bag-list, #skill-list, #travel-list { max-height: 42vh; overflow: auto; }
 #dlg-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }

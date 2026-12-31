@@ -4,7 +4,7 @@ import type { Difficulty } from '../progress/difficulty';
 export const SAVE_KEY = 'moonfeather_odyssey_save_v1';
 
 export interface SaveData {
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   x: number;
   z: number;
   yaw: number;
@@ -39,6 +39,20 @@ export interface SaveData {
   lastSeed?: string;
   bestDungeonRooms?: number;
   clearedSeeds?: string[];
+  achievements?: string[];
+  bestiary?: Record<string, { seen: number; kills: number }>;
+  sides?: Record<string, number>;
+  shardsGot?: string[];
+  cratesGot?: string[];
+  tutorialDone?: boolean;
+  cutscenes?: string[];
+  foxHeals?: number;
+  perfectDodges?: number;
+  shopDiscount?: boolean;
+  binds?: Record<string, string>;
+  shakeIntensity?: number;
+  damageNumbers?: boolean;
+  colorblind?: boolean;
 }
 
 export function hasSave(): boolean {
@@ -50,7 +64,7 @@ export function loadSave(): SaveData | null {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
     const data = JSON.parse(raw) as SaveData;
-    if (data.version !== 1 && data.version !== 2 && data.version !== 3) return null;
+    if (data.version !== 1 && data.version !== 2 && data.version !== 3 && data.version !== 4) return null;
     return migrate(data);
   } catch {
     return null;
@@ -71,7 +85,7 @@ export function migrate(data: SaveData): SaveData {
   const difficulty: Difficulty = data.difficulty === 'relaxed' || data.difficulty === 'eclipse' ? data.difficulty : 'normal';
   return {
     ...data,
-    version: 3,
+    version: 4,
     level: data.level ?? 1,
     xp: data.xp ?? 0,
     gold: data.gold ?? 20,
@@ -95,11 +109,25 @@ export function migrate(data: SaveData): SaveData {
     lastSeed: data.lastSeed ?? '',
     bestDungeonRooms: data.bestDungeonRooms ?? 0,
     clearedSeeds: data.clearedSeeds ?? [],
+    achievements: data.achievements ?? [],
+    bestiary: data.bestiary ?? {},
+    sides: data.sides ?? { sulan: 0, glenn: 0, luna: 0, stardust: 0 },
+    shardsGot: data.shardsGot ?? [],
+    cratesGot: data.cratesGot ?? [],
+    tutorialDone: data.tutorialDone ?? false,
+    cutscenes: data.cutscenes ?? [],
+    foxHeals: data.foxHeals ?? 0,
+    perfectDodges: data.perfectDodges ?? 0,
+    shopDiscount: data.shopDiscount ?? false,
+    binds: data.binds,
+    shakeIntensity: data.shakeIntensity,
+    damageNumbers: data.damageNumbers,
+    colorblind: data.colorblind,
   };
 }
 
 export function writeSave(data: SaveData): void {
-  localStorage.setItem(SAVE_KEY, JSON.stringify({ ...data, version: 3 }));
+  localStorage.setItem(SAVE_KEY, JSON.stringify({ ...data, version: 4 }));
 }
 
 export function clearSave(): void {

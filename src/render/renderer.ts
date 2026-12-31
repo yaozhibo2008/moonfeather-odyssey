@@ -19,6 +19,7 @@ export class RenderStack {
       antialias: false,
       powerPreference: 'high-performance',
       stencil: false,
+      preserveDrawingBuffer: true,
     });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.92;

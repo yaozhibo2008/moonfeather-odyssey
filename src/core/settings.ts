@@ -6,6 +6,9 @@ export interface Settings {
   music: number;
   sfx: number;
   shake: boolean;
+  shakeIntensity: number;
+  damageNumbers: boolean;
+  colorblind: boolean;
 }
 
 const KEY = 'moonfeather_odyssey_settings_v1';
@@ -16,6 +19,9 @@ export const defaultSettings = (): Settings => ({
   music: 0.55,
   sfx: 0.8,
   shake: true,
+  shakeIntensity: 1,
+  damageNumbers: true,
+  colorblind: false,
 });
 
 export function loadSettings(): Settings {
@@ -30,6 +36,9 @@ export function loadSettings(): Settings {
       music: typeof parsed.music === 'number' ? parsed.music : base.music,
       sfx: typeof parsed.sfx === 'number' ? parsed.sfx : base.sfx,
       shake: parsed.shake !== false,
+      shakeIntensity: typeof parsed.shakeIntensity === 'number' ? Math.max(0, Math.min(1, parsed.shakeIntensity)) : base.shakeIntensity,
+      damageNumbers: parsed.damageNumbers !== false,
+      colorblind: Boolean(parsed.colorblind),
     };
   } catch {
     return defaultSettings();
