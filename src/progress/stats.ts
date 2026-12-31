@@ -1,3 +1,4 @@
+import { FORGE_ATK } from './balance';
 import type { Item } from './inventory';
 
 export interface SkillMap {
@@ -30,7 +31,7 @@ function affixSum(items: (Item | null)[], key: string): number {
   for (const it of items) {
     if (!it) continue;
     for (const a of it.affixes) if (a.key === key) n += a.value;
-    if (key === 'atk') n += it.upgrade * 1.5;
+    if (key === 'atk') n += it.upgrade * FORGE_ATK;
   }
   return n;
 }
@@ -39,9 +40,9 @@ export function deriveStats(level: number, skills: SkillMap, weapon: Item | null
   const gear = [weapon, amulet];
   const s = (id: string) => skills[id] ?? 0;
   return {
-    maxHp: 100 + (level - 1) * 12 + s('hp') * 18 + affixSum(gear, 'stam') * 0.4,
+    maxHp: 108 + (level - 1) * 14 + s('hp') * 18 + affixSum(gear, 'stam') * 0.4,
     maxStam: 100 + s('dodgeSta') * 6 + affixSum(gear, 'stam'),
-    atk: 10 + (level - 1) * 2 + affixSum(gear, 'atk'),
+    atk: 11 + (level - 1) * 2.15 + affixSum(gear, 'atk'),
     crit: 0.05 + s('crit') * 0.04 + affixSum(gear, 'crit') * 0.01,
     critDmg: 1.5 + s('critdmg') * 0.15 + affixSum(gear, 'critDmg') * 0.02,
     cdr: Math.min(0.4, s('cycloneCd') * 0.06 + affixSum(gear, 'cdr') * 0.01),

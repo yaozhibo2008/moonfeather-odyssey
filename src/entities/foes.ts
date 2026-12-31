@@ -70,7 +70,7 @@ export function createWolf(id: string, x: number, z: number, region = 'lake'): F
     leg.position.set(sx, 0.18, sz);
     root.add(leg);
   }
-  return base(id, 'wolf', '霜蚀狼', x, z, 48, 0.7, 18, 6, region, root);
+  return base(id, 'wolf', '霜蚀狼', x, z, 52, 0.7, 16, 7, region, root);
 }
 
 export function createSentinel(id: string, x: number, z: number, region = 'lake'): Foe {
@@ -82,7 +82,7 @@ export function createSentinel(id: string, x: number, z: number, region = 'lake'
   const head = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), ice);
   head.position.y = 1.95;
   root.add(body, head);
-  return base(id, 'sentinel', '寒冰哨卫', x, z, 62, 0.65, 22, 8, region, root);
+  return base(id, 'sentinel', '寒冰哨卫', x, z, 68, 0.65, 20, 9, region, root);
 }
 
 export function createBear(id: string, x: number, z: number, region = 'lake'): Foe {
@@ -94,7 +94,7 @@ export function createBear(id: string, x: number, z: number, region = 'lake'): F
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 7, 6), fur);
   head.position.set(0, 0.85, 0.7);
   root.add(body, head);
-  return base(id, 'bear', '雪原巨熊', x, z, 120, 1.05, 36, 14, region, root);
+  return base(id, 'bear', '雪原巨熊', x, z, 128, 1.05, 32, 15, region, root);
 }
 
 export function createOwl(id: string, x: number, z: number, region = 'forest'): Foe {
@@ -106,7 +106,7 @@ export function createOwl(id: string, x: number, z: number, region = 'forest'): 
   wingL.position.set(-0.55, 1.8, 0);
   wingR.position.set(0.55, 1.8, 0);
   root.add(body, wingL, wingR);
-  const foe = base(id, 'owl', '月蚀夜枭', x, z, 54, 0.6, 24, 9, region, root);
+  const foe = base(id, 'owl', '月蚀夜枭', x, z, 60, 0.6, 22, 10, region, root);
   foe.y = 1.6;
   return foe;
 }
@@ -118,7 +118,7 @@ export function createSummoner(id: string, x: number, z: number, region = 'fores
   const hood = new THREE.Mesh(new THREE.SphereGeometry(0.24, 7, 6), std(0x1a1428));
   hood.position.y = 1.75;
   root.add(robe, hood);
-  return base(id, 'summoner', '暗影唤灵师', x, z, 70, 0.6, 28, 12, region, root);
+  return base(id, 'summoner', '暗影唤灵师', x, z, 76, 0.6, 26, 13, region, root);
 }
 
 export function createShield(id: string, x: number, z: number, region = 'temple'): Foe {
@@ -129,7 +129,7 @@ export function createShield(id: string, x: number, z: number, region = 'temple'
   shield.position.set(0, 0.95, 0.45);
   shield.name = 'shield';
   root.add(body, shield);
-  return base(id, 'shield', '冰晶盾卫', x, z, 110, 0.75, 32, 12, region, root);
+  return base(id, 'shield', '冰晶盾卫', x, z, 118, 0.75, 30, 14, region, root);
 }
 
 export function createAssassin(id: string, x: number, z: number, region = 'forest'): Foe {
@@ -139,7 +139,7 @@ export function createAssassin(id: string, x: number, z: number, region = 'fores
   const hood = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.4, 6), std(0x1a1424));
   hood.position.y = 1.4;
   root.add(body, hood);
-  return base(id, 'assassin', '蚀羽刺客', x, z, 58, 0.5, 26, 11, region, root);
+  return base(id, 'assassin', '蚀羽刺客', x, z, 64, 0.5, 24, 12, region, root);
 }
 
 export function createGargoyle(id: string, x: number, z: number, region = 'temple'): Foe {
@@ -150,7 +150,7 @@ export function createGargoyle(id: string, x: number, z: number, region = 'templ
   const wing = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.5), stone);
   wing.position.y = 1.4;
   root.add(body, wing);
-  return base(id, 'gargoyle', '沉没石像鬼', x, z, 160, 0.95, 40, 16, region, root);
+  return base(id, 'gargoyle', '沉没石像鬼', x, z, 172, 0.95, 38, 18, region, root);
 }
 
 export function createWisp(id: string, x: number, z: number, region = 'forest'): Foe {
@@ -170,7 +170,7 @@ export function createBoss1(x: number, z: number): Foe {
   crown.position.y = 2.7;
   root.add(body, crown);
   root.scale.setScalar(1.15);
-  return base('boss-frostcrown', 'boss1', '冰冠守卫·霜穹', x, z, 420, 1.35, 180, 80, 'lake', root);
+  return base('boss-frostcrown', 'boss1', '冰冠守卫·霜穹', x, z, 540, 1.35, 210, 96, 'lake', root);
 }
 
 export function createBoss2(x: number, z: number): Foe {
@@ -180,7 +180,7 @@ export function createBoss2(x: number, z: number): Foe {
   const wing = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.8), std(0x6a4a88, { side: THREE.DoubleSide }));
   wing.position.y = 1.6;
   root.add(body, wing);
-  return base('boss-youling', 'boss2', '蚀羽林主·幽翎', x, z, 520, 1.4, 240, 110, 'forest', root);
+  return base('boss-youling', 'boss2', '蚀羽林主·幽翎', x, z, 760, 1.4, 300, 128, 'forest', root);
 }
 
 export function createBoss3(x: number, z: number): Foe {
@@ -191,7 +191,7 @@ export function createBoss3(x: number, z: number): Foe {
   ring.position.y = 1.8;
   ring.rotation.x = Math.PI / 2;
   root.add(core, ring);
-  return base('boss-arbiter', 'boss3', '月蚀之核·暗月仲裁者', x, z, 780, 1.6, 400, 180, 'arena', root);
+  return base('boss-arbiter', 'boss3', '月蚀之核·暗月仲裁者', x, z, 1080, 1.6, 540, 196, 'arena', root);
 }
 
 export function makeTelegraph(kind: 'ring' | 'line' | 'circle', color = 0x7ec8ff): THREE.Mesh {

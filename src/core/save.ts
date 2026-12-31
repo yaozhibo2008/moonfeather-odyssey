@@ -88,7 +88,7 @@ export function migrate(data: SaveData): SaveData {
     version: 4,
     level: data.level ?? 1,
     xp: data.xp ?? 0,
-    gold: data.gold ?? 20,
+    gold: data.gold ?? 24,
     skillPoints: data.skillPoints ?? 0,
     skills: data.skills ?? {},
     bag: data.bag ?? [],

@@ -1,6 +1,7 @@
 import type { Settings } from '../core/settings';
 import { QUESTS, RARITY_NAME, SKILLS } from '../content/data';
 import { describeItem, sellValue, type Item } from '../progress/inventory';
+import { FORGE_ATK, forgeCost, shopPrice } from '../progress/balance';
 
 export type UiMode = 'title' | 'play' | 'pause' | 'settings' | 'help' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' | 'codex' | 'photo' | 'quests' | 'cutscene' | 'tutorial';
 
@@ -196,8 +197,14 @@ export class Overlay {
     }
   }
 
-  renderShop(weapon: Item | null, amulet: Item | null, gold: number): void {
-    this.el('#shop-equip').innerHTML = `金币 ${gold}<br>${this.equipLine('武器', weapon)}<br>${this.equipLine('护符', amulet)}`;
+  renderShop(weapon: Item | null, amulet: Item | null, gold: number, discount = false): void {
+    this.el('#shop-equip').innerHTML = `金币 ${gold}${discount ? ' · 八五折' : ''}<br>${this.equipLine('武器', weapon)}<br>${this.equipLine('护符', amulet)}`;
+    const potion = this.root.querySelector('[data-buy="potion"]');
+    const crate = this.root.querySelector('[data-buy="crate"]');
+    const shard = this.root.querySelector('[data-buy="shard"]');
+    if (potion) potion.textContent = `治疗药水 ${shopPrice('potion', discount)}金 · 恢复生命`;
+    if (crate) crate.textContent = `装备匣 ${shopPrice('crate', discount)}金 · 随机武器或护符`;
+    if (shard) shard.textContent = `强化碎片 ${shopPrice('shard', discount)}金 · 用于铁匠强化`;
   }
 
   private paintTouchCd(sel: string, cd: number, ratio: number, ready: boolean): void {
@@ -220,7 +227,7 @@ export class Overlay {
   }
 
   private compareText(item: Item, equipped: Item | null): string {
-    const sum = (it: Item | null, key: string) => it ? it.affixes.filter((a) => a.key === key).reduce((n, a) => n + a.value, 0) + (key === 'atk' ? it.upgrade * 1.5 : 0) : 0;
+    const sum = (it: Item | null, key: string) => it ? it.affixes.filter((a) => a.key === key).reduce((n, a) => n + a.value, 0) + (key === 'atk' ? it.upgrade * FORGE_ATK : 0) : 0;
     const keys = ['atk', 'crit', 'speed'] as const;
     return keys.map((k) => {
       const d = Math.round((sum(item, k) - sum(equipped, k)) * 10) / 10;
@@ -234,7 +241,7 @@ export class Overlay {
     const line = (label: string, it: Item | null) => {
       if (!it) return `${label}：未装备`;
       const next = Math.min(10, it.upgrade + 1);
-      const gain = next > it.upgrade ? ' · 攻击 +1.5' : ' · 已满级';
+      const gain = next > it.upgrade ? ` · 攻击 +${FORGE_ATK} · ${forgeCost(it.upgrade)}金+1碎片` : ' · 已满级';
       return `${label}：${this.itemTitle(it)} → +${next}${gain}`;
     };
     this.el('#forge-info').innerHTML = `${line('武器', weapon)}<br>${line('护符', amulet)}`;

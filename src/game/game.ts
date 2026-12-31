@@ -13,6 +13,11 @@ import { DamageLayer, Vfx } from '../combat/vfx';
 import { rollItem, sellValue, type Item } from '../progress/inventory';
 import { deriveStats, type DerivedStats } from '../progress/stats';
 import { DIFFICULTY_NAME, scaleFor, type Difficulty, type DiffScale } from '../progress/difficulty';
+import {
+  FORGE_ATK, START_GOLD, bossTtk, campaignXpBudget, dropChanceFor, forgeCost, rarityLuck,
+  expectedPlayerDps, regionPower, shopPrice, xpForLevel as xpNeed, xpToReach, type LootSource,
+} from '../progress/balance';
+import { SAVE_KEY } from '../core/save';
 import { loadLeaderboard, recordEndless, rollPerks } from '../progress/endless';
 import { clampDungeon, generateDungeon, type DungeonPlan } from '../dungeon/generate';
 import { buildDungeonScene, type DungeonScene } from '../dungeon/scene';
@@ -224,7 +229,23 @@ export class Game {
     window.__app = {
       renderer: this.render.renderer,
       debug: {
-        startNew: (diff: string) => this.applyDifficulty(diff),
+        startNew: (diff: string) => {
+          this.pendingNg = false;
+          this.ngPlus = 0;
+          this.mode = 'diff';
+          this.applyDifficulty(diff);
+          this.finishCutscene();
+          this.finishTutorial(false);
+        },
+        startNg: (diff: string, ng: number) => {
+          this.cleared = true;
+          this.pendingNg = true;
+          this.ngPlus = Math.max(0, Math.round(ng) - 1);
+          this.mode = 'diff';
+          this.applyDifficulty(diff);
+          this.finishCutscene();
+          this.finishTutorial(false);
+        },
         enterDungeon: (seed: string) => {
           this.dungeonUnlocked = true;
           this.enterDungeon(seed);
@@ -314,6 +335,17 @@ export class Game {
         audio: () => this.audio.snapshot(),
         playSfx: (name: string) => { this.audio.unlock(); this.audio.playNamed(name); },
         setMusic: (mode: string) => this.audio.setMode(mode as 'menu' | 'camp' | 'explore' | 'dungeon' | 'combat' | 'boss' | 'victory', this.inDungeon),
+        balance: () => this.balanceSnapshot(),
+        rollLoot: (source: string, n: number) => this.rollLootSample(source as LootSource, n),
+        sampleAffix: () => rollItem('weapon', this.level, 0.1, this.ngPlus, 'legend', 'boss').affixes.map((a) => a.key),
+        saveRoundtrip: () => this.saveRoundtrip(),
+        grantProgress: (level: number, gold: number, shards: number) => {
+          this.level = Math.max(1, Math.round(level));
+          this.gold = Math.max(0, Math.round(gold));
+          this.shards = Math.max(0, Math.round(shards));
+          this.refreshStats();
+          this.hp = this.stats.maxHp;
+        },
       },
     };
   }
@@ -358,7 +390,7 @@ export class Game {
     this.ui.onSide = (id) => this.handleSide(id);
     this.ui.onQuests = () => this.renderQuestPanel();
     this.ui.onForgeOpen = () => this.ui.renderForge(this.weapon, this.amulet);
-    this.ui.onShopOpen = () => this.ui.renderShop(this.weapon, this.amulet, this.gold);
+    this.ui.onShopOpen = () => this.ui.renderShop(this.weapon, this.amulet, this.gold, this.shopDiscount);
     this.ui.onBag = () => this.openBag();
     this.ui.onSkills = () => this.openSkills();
     this.ui.onHudSettings = () => {
@@ -567,8 +599,8 @@ export class Game {
 
   private resetRun(): void {
     this.px = 0; this.pz = 4; this.pyaw = 0;
-    this.level = 1; this.xp = 0; this.gold = 20; this.skillPoints = 0;
-    this.skills = {}; this.bag = []; this.weapon = rollItem('weapon', 1); this.amulet = null;
+    this.level = 1; this.xp = 0; this.gold = START_GOLD; this.skillPoints = 0;
+    this.skills = {}; this.bag = []; this.weapon = rollItem('weapon', 1, 0, this.ngPlus, this.ngPlus > 0 ? 'fine' : 'common', 'regular'); this.amulet = null;
     this.potions = 2; this.shards = 0; this.quest = 1; this.feathers = [];
     this.forestKills = 0; this.cleared = false; this.lunar = 0; this.playTime = 0;
     this.sides = { sulan: 0, glenn: 0, luna: 0, stardust: 0 };
@@ -591,7 +623,7 @@ export class Game {
   private applySave(s: SaveData): void {
     this.px = s.x; this.pz = s.z; this.pyaw = s.yaw;
     this.hp = s.hp; this.lunar = s.lunar; this.playTime = s.playTime;
-    this.level = s.level ?? 1; this.xp = s.xp ?? 0; this.gold = s.gold ?? 20;
+    this.level = s.level ?? 1; this.xp = s.xp ?? 0; this.gold = s.gold ?? START_GOLD;
     this.skillPoints = s.skillPoints ?? 0; this.skills = s.skills ?? {};
     this.bag = s.bag ?? []; this.weapon = s.weapon ?? null; this.amulet = s.amulet ?? null;
     this.potions = s.potions ?? 2; this.shards = s.shards ?? 0; this.quest = s.quest ?? 1;
@@ -1016,8 +1048,13 @@ export class Game {
     this.gold += Math.round(f.gold * this.scale.gold);
     if (this.endless) this.score += Math.round(20 + f.maxHp);
     if (f.region === 'forest' && !isBoss(f.kind)) this.forestKills++;
-    if (Math.random() < (isBoss(f.kind) ? 1 : 0.35 * this.scale.loot)) this.spawnDrop(f.x, f.z, rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, (isBoss(f.kind) ? 0.3 : 0) + (this.scale.loot - 1) * 0.2, this.ngPlus));
-    if (Math.random() < 0.25) this.shards += 1;
+    const elite = f.id.startsWith('dung-elite') || f.id.startsWith('wave-elite');
+    const source: LootSource = isBoss(f.kind) ? 'boss' : elite ? 'elite' : 'regular';
+    if (Math.random() < dropChanceFor(source, this.scale.loot)) {
+      this.spawnDrop(f.x, f.z, rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, rarityLuck(this.scale, this.ngPlus, source), this.ngPlus, undefined, source));
+    }
+    const shardChance = source === 'boss' ? 1 : source === 'elite' ? 0.48 : 0.22;
+    if (Math.random() < shardChance) this.shards += source === 'boss' ? 2 : 1;
     if (f.kind === 'boss1') this.lightTower(2, '冰湖灯塔重燃');
     if (f.kind === 'boss2') this.lightTower(3, '林间灯塔重燃');
     if (f.kind === 'boss3') this.lightTower(5, '终焉灯塔重燃');
@@ -1027,6 +1064,7 @@ export class Game {
 
   private lightTower(id: number, text: string): void {
     setLighthouseLit(this.world, id, true);
+    this.gainXp(id === 1 ? 16 : id === 2 ? 24 : id === 3 ? 30 : id === 4 ? 36 : 40);
     this.banner = text; this.bannerT = 2.8;
     this.audio.chime();
     if (id === 1) this.unlock('light1');
@@ -1578,7 +1616,10 @@ export class Game {
   }
 
   private advanceQuest(step: number): void {
-    if (this.quest === step) this.quest = step + 1;
+    if (this.quest !== step) return;
+    this.quest = step + 1;
+    const questXp = [0, 36, 48, 60, 80, 90, 110, 200, 80];
+    this.gainXp(questXp[step] ?? 40);
   }
 
   private checkQuest(): void {
@@ -1649,11 +1690,10 @@ export class Game {
   }
 
   private buy(kind: string): void {
-    const mul = this.shopDiscount ? 0.85 : 1;
-    if (kind === 'potion' && this.gold >= Math.ceil(18 * mul)) { this.gold -= Math.ceil(18 * mul); this.potions++; }
-    if (kind === 'crate' && this.gold >= Math.ceil(40 * mul)) { this.gold -= Math.ceil(40 * mul); this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, 0.15)); }
-    if (kind === 'shard' && this.gold >= Math.ceil(25 * mul)) { this.gold -= Math.ceil(25 * mul); this.shards++; }
-    this.ui.renderShop(this.weapon, this.amulet, this.gold);
+    if (kind === 'potion' && this.gold >= shopPrice('potion', this.shopDiscount)) { this.gold -= shopPrice('potion', this.shopDiscount); this.potions++; }
+    if (kind === 'crate' && this.gold >= shopPrice('crate', this.shopDiscount)) { this.gold -= shopPrice('crate', this.shopDiscount); this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, rarityLuck(this.scale, this.ngPlus, 'crate'), this.ngPlus, undefined, 'crate')); }
+    if (kind === 'shard' && this.gold >= shopPrice('shard', this.shopDiscount)) { this.gold -= shopPrice('shard', this.shopDiscount); this.shards++; }
+    this.ui.renderShop(this.weapon, this.amulet, this.gold, this.shopDiscount);
     this.banner = `金币 ${this.gold}`;
     this.bannerT = 1.2;
   }
@@ -1661,7 +1701,7 @@ export class Game {
   private forge(slot: 'weapon' | 'amulet'): void {
     const item = slot === 'weapon' ? this.weapon : this.amulet;
     if (!item || item.upgrade >= 10) return;
-    const cost = 20 + item.upgrade * 8;
+    const cost = forgeCost(item.upgrade);
     if (this.gold < cost || this.shards < 1) {
       this.banner = '金币或碎片不足';
       this.bannerT = 1.4;
@@ -1800,11 +1840,66 @@ export class Game {
     return collide(x, z, 0.42, this.world.obstacles);
   }
 
-  private scaleFoe(f: Foe): void {
-    f.maxHp = Math.round(f.maxHp * this.scale.hp);
+  private scaleFoe(f: Foe, wave = 0, floor = 1): void {
+    const region = f.region === 'dungeon' || f.region === 'endless' ? f.region : regionAt(f.x, f.z);
+    const power = regionPower(region, wave, floor);
+    const hpMul = isBoss(f.kind) ? 1 : power.hp;
+    f.maxHp = Math.round(f.maxHp * this.scale.hp * hpMul);
     f.hp = f.maxHp;
-    f.gold = Math.round(f.gold * this.scale.gold);
-    f.xp = Math.round(f.xp * this.scale.xp);
+    f.gold = Math.round(f.gold * power.gold);
+    f.xp = Math.round(f.xp * power.xp);
+  }
+
+  private balanceSnapshot(): Record<string, unknown> {
+    const bosses = ['boss-frostcrown', 'boss-youling', 'boss-arbiter'].map((id) => {
+      const f = this.foes.find((x) => x.id === id);
+      const level = id === 'boss-frostcrown' ? 4 : id === 'boss-youling' ? 7 : 11;
+      const upgrade = id === 'boss-frostcrown' ? 2 : id === 'boss-youling' ? 4 : 6;
+      return {
+        id,
+        hp: f?.maxHp ?? 0,
+        level,
+        dps: Math.round(expectedPlayerDps(level, upgrade) * 10) / 10,
+        ttk: Math.round(bossTtk(f?.maxHp ?? 1, level, upgrade) * 10) / 10,
+      };
+    });
+    return {
+      difficulty: this.difficulty,
+      ngPlus: this.ngPlus,
+      scale: this.scale,
+      level: this.level,
+      gold: this.gold,
+      xpCurve: Array.from({ length: 15 }, (_, i) => ({ level: i + 1, toNext: xpNeed(i + 1), toReach: xpToReach(i + 1) })),
+      campaign: campaignXpBudget(),
+      shop: { potion: shopPrice('potion', this.shopDiscount), crate: shopPrice('crate', this.shopDiscount), shard: shopPrice('shard', this.shopDiscount), discount: this.shopDiscount },
+      forge: { to5: forgeCost(0) + forgeCost(1) + forgeCost(2) + forgeCost(3) + forgeCost(4), to10: Array.from({ length: 10 }, (_, u) => forgeCost(u)).reduce((a, b) => a + b, 0), atk: FORGE_ATK },
+      bosses,
+      stats: { hp: this.stats.maxHp, atk: this.stats.atk },
+    };
+  }
+
+  private rollLootSample(source: LootSource, n: number): Record<string, number> {
+    const hist = { rolls: n, drops: 0, common: 0, fine: 0, epic: 0, legend: 0 };
+    const chance = dropChanceFor(source, this.scale.loot);
+    for (let i = 0; i < n; i++) {
+      if (Math.random() >= chance) continue;
+      hist.drops += 1;
+      const item = rollItem('weapon', Math.max(1, this.level), rarityLuck(this.scale, this.ngPlus, source), this.ngPlus, undefined, source);
+      hist[item.rarity] += 1;
+    }
+    return hist;
+  }
+
+  private saveRoundtrip(): Record<string, unknown> {
+    this.persist();
+    const before = { level: this.level, gold: this.gold, xp: this.xp, weapon: this.weapon?.uid ?? '', difficulty: this.difficulty, ngPlus: this.ngPlus };
+    const loaded = loadSave();
+    return {
+      ok: Boolean(loaded && loaded.level === before.level && loaded.gold === before.gold && loaded.xp === before.xp && (loaded.weapon?.uid ?? '') === before.weapon && loaded.difficulty === before.difficulty && (loaded.ngPlus ?? 0) === before.ngPlus),
+      key: SAVE_KEY,
+      before,
+      after: loaded ? { level: loaded.level, gold: loaded.gold, xp: loaded.xp, weapon: loaded.weapon?.uid ?? '', difficulty: loaded.difficulty, ngPlus: loaded.ngPlus ?? 0 } : null,
+    };
   }
 
   private applyDifficulty(d: string): void {
@@ -1836,6 +1931,9 @@ export class Game {
       bag: [...this.bag], weapon: this.weapon, amulet: this.amulet, potions: this.potions, shards: this.shards,
       feathers: [...this.feathers], ngPlus: this.ngPlus + 1,
     };
+    this.ngPlus = keep.ngPlus;
+    this.pendingNg = true;
+    this.scale = scaleFor(this.difficulty, this.ngPlus);
     this.resetRun();
     this.level = keep.level; this.xp = keep.xp; this.gold = keep.gold;
     this.skillPoints = keep.skillPoints; this.skills = keep.skills;
@@ -1873,13 +1971,13 @@ export class Game {
     this.pz = plan.start.z;
     this.render.camera.position.set(this.px, 4.2, this.pz - 7);
     for (const s of plan.spawns) {
-      const foe = this.makeSpawn(s.kind, s.id, s.x, s.z, 'dungeon');
+      const foe = this.makeSpawn(s.kind, s.id, s.x, s.z, 'dungeon', 0, plan.floor);
       if (s.elite) {
         foe.name = '神殿精英守卫';
-        foe.maxHp = Math.round(foe.maxHp * 2.2);
+        foe.maxHp = Math.round(foe.maxHp * 2.15);
         foe.hp = foe.maxHp;
-        foe.xp += 80;
-        foe.gold += 40;
+        foe.xp += 96;
+        foe.gold += 46;
       }
       this.scene.add(foe.root);
       this.foes.push(foe);
@@ -1891,7 +1989,7 @@ export class Game {
     this.persist();
   }
 
-  private makeSpawn(kind: string, id: string, x: number, z: number, region: string): Foe {
+  private makeSpawn(kind: string, id: string, x: number, z: number, region: string, wave = 0, floor = 1): Foe {
     let foe: Foe;
     if (kind === 'sentinel') foe = createSentinel(id, x, z, region);
     else if (kind === 'shield') foe = createShield(id, x, z, region);
@@ -1901,7 +1999,7 @@ export class Game {
     else if (kind === 'bear') foe = createBear(id, x, z, region);
     else if (kind === 'owl') foe = createOwl(id, x, z, region);
     else foe = createWolf(id, x, z, region);
-    this.scaleFoe(foe);
+    this.scaleFoe(foe, wave, floor);
     return foe;
   }
 
@@ -1919,9 +2017,9 @@ export class Game {
     if (!this.dungeon || this.chestOpened) return;
     this.chestOpened = true;
     if (this.dungeonScene) this.dungeonScene.chest.visible = false;
-    const rarity = Math.random() < 0.35 + this.ngPlus * 0.05 ? 'legend' : 'epic';
-    this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level + 2, 0.4, this.ngPlus, rarity));
-    this.gold += Math.round(60 * this.scale.gold);
+    this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level + 2, rarityLuck(this.scale, this.ngPlus, 'chest'), this.ngPlus, undefined, 'chest'));
+    this.gold += Math.round(72 * this.scale.gold);
+    this.shards += 2;
     this.banner = '宝箱房：获得史诗或传说装备';
     this.bannerT = 2.2;
     this.audio.chime();
@@ -1976,14 +2074,14 @@ export class Game {
     const kinds = ['wolf', 'sentinel', 'bear', 'owl', 'assassin', 'shield', 'summoner', 'gargoyle'];
     for (let i = 0; i < count; i++) {
       const ang = (i / count) * Math.PI * 2;
-      const foe = this.makeSpawn(kinds[(this.wave + i) % kinds.length], `wave-${this.wave}-${i}`, Math.cos(ang) * 8, 262 + Math.sin(ang) * 8, 'endless');
+      const foe = this.makeSpawn(kinds[(this.wave + i) % kinds.length], `wave-${this.wave}-${i}`, Math.cos(ang) * 8, 262 + Math.sin(ang) * 8, 'endless', this.wave);
       this.scene.add(foe.root);
       this.foes.push(foe);
     }
     if (elite) {
-      const mini = this.makeSpawn('gargoyle', `wave-elite-${this.wave}`, 0, 262, 'endless');
+      const mini = this.makeSpawn('gargoyle', `wave-elite-${this.wave}`, 0, 262, 'endless', this.wave);
       mini.name = `无尽精英 · 第${this.wave}波`;
-      mini.maxHp = Math.round(mini.maxHp * (1.6 + this.wave * 0.08));
+      mini.maxHp = Math.round(mini.maxHp * (1.55 + this.wave * 0.07));
       mini.hp = mini.maxHp;
       this.scene.add(mini.root);
       this.foes.push(mini);

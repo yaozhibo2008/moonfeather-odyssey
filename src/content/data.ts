@@ -122,6 +122,4 @@ export function regionAt(x: number, z: number): RegionId {
   return 'camp';
 }
 
-export function xpForLevel(level: number): number {
-  return Math.round(40 + level * 28 + level * level * 6);
-}
+export { xpForLevel } from '../progress/balance';

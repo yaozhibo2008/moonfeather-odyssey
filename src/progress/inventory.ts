@@ -1,4 +1,5 @@
 import { AFFIX_NAME, RARITY_NAME, type AffixKey, type Rarity, type Slot } from '../content/data';
+import { rollRarity, type LootSource } from './balance';
 
 export interface Affix {
   key: AffixKey;
@@ -24,9 +25,8 @@ const PREFIX: Record<Rarity, string[]> = {
 
 let seq = 1;
 
-export function rollItem(slot: Slot, itemLevel: number, luck = 0, ngPlus = 0, force?: Rarity): Item {
-  const r = Math.random() + luck;
-  const rarity: Rarity = force ?? (r > 0.96 ? 'legend' : r > 0.82 ? 'epic' : r > 0.55 ? 'fine' : 'common');
+export function rollItem(slot: Slot, itemLevel: number, luck = 0, ngPlus = 0, force?: Rarity, source: LootSource = 'regular'): Item {
+  const rarity: Rarity = force ?? rollRarity(source, luck);
   const count = rarity === 'legend' ? 4 : rarity === 'epic' ? 3 : rarity === 'fine' ? 2 : 1;
   const keys: AffixKey[] = ['atk', 'crit', 'critDmg', 'stam', 'cdr', 'lifesteal', 'speed'];
   if (ngPlus > 0) keys.push('pierce', 'combo', 'ward');
