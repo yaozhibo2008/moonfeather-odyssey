@@ -49,15 +49,22 @@ export class Vfx {
     }
   }
 
-  slash(x: number, y: number, z: number, yaw: number, heavy = false): void {
+  slash(x: number, y: number, z: number, yaw: number, heavy = false, combo = 1): void {
+    const radius = heavy ? 1.28 : combo >= 3 ? 1.12 : combo === 2 ? 0.98 : 0.78;
+    const arc = heavy ? Math.PI * 1.15 : combo >= 3 ? Math.PI * 1.05 : combo === 2 ? Math.PI * 0.95 : Math.PI * 0.72;
     const mesh = new THREE.Mesh(
-      new THREE.TorusGeometry(heavy ? 1.15 : 0.85, 0.045, 6, 16, Math.PI * 0.9),
-      new THREE.MeshBasicMaterial({ color: heavy ? 0xb9ccff : 0xe8f0ff, transparent: true, opacity: 0.9, side: THREE.DoubleSide }),
+      new THREE.TorusGeometry(radius, heavy || combo >= 3 ? 0.06 : 0.04, 6, 18, arc),
+      new THREE.MeshBasicMaterial({ color: heavy ? 0xb9ccff : combo >= 3 ? 0xf4f7ff : 0xe8f0ff, transparent: true, opacity: 0.92, side: THREE.DoubleSide }),
     );
     mesh.position.set(x, y, z);
-    mesh.rotation.set(0.4, yaw, 0.6);
+    mesh.rotation.set(combo === 2 ? -0.2 : 0.45, yaw, combo === 2 ? -0.8 : 0.55);
     this.group.add(mesh);
-    this.slashes.push({ mesh, life: 0.18 });
+    this.slashes.push({ mesh, life: heavy || combo >= 3 ? 0.24 : 0.16 });
+  }
+
+  lunarFlash(x: number, z: number): void {
+    this.burst(x, 1.1, z, 0xf4f7ff, 14);
+    this.burst(x, 1.4, z, 0xb9ccff, 8);
   }
 
   afterimage(src: THREE.Object3D): void {

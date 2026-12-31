@@ -26,6 +26,7 @@ export interface Foe {
   root: THREE.Group;
   telegraph: THREE.Mesh | null;
   region: string;
+  flashT: number;
 }
 
 function std(color: number, extras: THREE.MeshStandardMaterialParameters = {}): THREE.MeshStandardMaterial {
@@ -43,7 +44,7 @@ function base(id: string, kind: FoeKind, name: string, x: number, z: number, hp:
   finish(root, x, z);
   return {
     id, kind, name, x, y: 0, z, yaw: 0, hp, maxHp: hp, radius, alive: true,
-    state: 'idle', stateT: 0, cooldown: 0.4, hitOnce: false, phase: 1, xp, gold, root, telegraph: null, region,
+    state: 'idle', stateT: 0, cooldown: 0.4, hitOnce: false, phase: 1, xp, gold, root, telegraph: null, region, flashT: 0,
   };
 }
 

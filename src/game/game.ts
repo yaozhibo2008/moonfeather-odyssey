@@ -153,6 +153,13 @@ export class Game {
   private dummy!: THREE.Group;
   private pickups: { id: string; kind: 'shard' | 'crate'; x: number; z: number; mesh: THREE.Object3D }[] = [];
   private outlines: THREE.Mesh[] = [];
+  private bufLight = 0;
+  private bufHeavy = 0;
+  private bufDodge = 0;
+  private bufSkill = 0;
+  private dodgeGuard = 0;
+  private lastHitstop = 0;
+  private swingHit = false;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.settings = loadSettings();
@@ -227,7 +234,18 @@ export class Game {
           sides: this.sides,
           mode: this.mode,
           tutorial: this.tutorialStep,
+          action: this.action,
+          combo: this.combo,
+          hitstop: this.hitstop,
+          lastHitstop: this.lastHitstop,
+          perfectDodges: this.perfectDodges,
+          stamina: this.stamina,
+          lunar: this.lunar,
+          skillCd: this.skillCd,
         }),
+        warp: (x: number, z: number) => { this.px = x; this.pz = z; this.region = 'lake'; },
+        foeHp: (id: string) => this.foes.find((f) => f.id === id)?.hp ?? -1,
+        foeState: (id: string) => this.foes.find((f) => f.id === id)?.state ?? '',
         openCodex: () => { this.mode = 'codex'; this.ui.setMode('codex'); this.renderCodex('ach'); },
         openPhoto: () => this.enterPhoto(),
         openSettings: () => { this.ui.syncSettingsForm(); this.refreshBinds(); this.ui.setMode('settings'); },
@@ -551,6 +569,11 @@ export class Game {
     this.comboT = Math.max(0, this.comboT - dt);
     if (this.comboT <= 0) this.combo = 0;
     this.iframe = Math.max(0, this.iframe - dt);
+    this.dodgeGuard = Math.max(0, this.dodgeGuard - dt);
+    this.bufLight = Math.max(0, this.bufLight - dt);
+    this.bufHeavy = Math.max(0, this.bufHeavy - dt);
+    this.bufDodge = Math.max(0, this.bufDodge - dt);
+    this.bufSkill = Math.max(0, this.bufSkill - dt);
     this.stamDelay = Math.max(0, this.stamDelay - dt);
     if (this.stamDelay <= 0) this.stamina = Math.min(this.stats.maxStam, this.stamina + 22 * this.perkStam * dt);
     this.updateFox(dt);
@@ -576,6 +599,7 @@ export class Game {
     this.updatePlayerMove(dt);
     this.updateFoes(dt);
     this.updateBolts(dt);
+    this.checkPerfectDodge();
     this.collectNearby();
     this.checkQuest();
     if (this.hp <= 0) { this.mode = 'dead'; this.ui.setMode('dead'); }
@@ -600,45 +624,64 @@ export class Game {
 
   private updateAction(dt: number): void {
     const i = this.input.intents;
+    if (i.light || i.lightHeld) this.bufLight = 0.18;
+    if (i.heavy) this.bufHeavy = 0.18;
+    if (i.dodge) this.bufDodge = 0.16;
+    if (i.skill) this.bufSkill = 0.16;
+
+    const attacking = this.action === 'atk-light' || this.action === 'atk-heavy';
+    const timing = this.attackTiming();
+    const inRecovery = attacking && this.actionT >= timing.hitAt;
+    const lateWindup = attacking && this.actionT >= timing.hitAt * 0.5 && this.actionT < timing.hitAt;
+
     if (this.action === 'idle' || this.action === 'move') {
-      if (i.dodge && this.stamina >= this.stats.dodgeCost) this.beginDodge();
+      if (this.bufDodge > 0 && this.stamina >= this.stats.dodgeCost) this.beginDodge();
       else if (i.ult && this.lunar >= 100) this.beginUlt();
-      else if (i.skill && this.skillCd <= 0 && this.stamina >= 24) this.beginSkill();
-      else if (i.heavy) this.beginAttack('heavy');
-      else if (i.light || i.lightHeld) this.beginAttack('light');
-    } else if (this.action.startsWith('atk') && this.actionT > 0.18 && (i.light || i.lightHeld) && this.combo < 3 && this.action !== 'atk-heavy') {
+      else if (this.bufSkill > 0 && this.skillCd <= 0 && this.stamina >= 24) this.beginSkill();
+      else if (this.bufHeavy > 0) this.beginAttack('heavy');
+      else if (this.bufLight > 0) this.beginAttack('light');
+    } else if ((inRecovery || lateWindup) && this.bufDodge > 0 && this.stamina >= this.stats.dodgeCost) {
+      this.beginDodge();
+    } else if (inRecovery && this.action === 'atk-light' && this.bufLight > 0 && this.combo < 3) {
       this.beginAttack('light');
+    } else if (inRecovery && this.bufSkill > 0 && this.skillCd <= 0 && this.stamina >= 24) {
+      this.beginSkill();
     }
     if (this.action === 'idle') return;
     this.actionT += dt;
     if (this.action === 'dodge') {
-      this.px += Math.sin(this.pyaw) * 11 * dt;
-      this.pz += Math.cos(this.pyaw) * 11 * dt;
+      this.px += Math.sin(this.pyaw) * 12 * dt;
+      this.pz += Math.cos(this.pyaw) * 12 * dt;
       const r = this.resolveMove(this.px, this.pz);
       this.px = r.x; this.pz = r.z;
       this.afterT += dt;
-      if (this.afterT > 0.05) { this.vfx.afterimage(this.heroine.root); this.afterT = 0; }
-      if (this.actionT >= 0.38) this.action = 'idle';
+      if (this.afterT > 0.045) { this.vfx.afterimage(this.heroine.root); this.afterT = 0; }
+      if (this.actionT >= 0.36) this.action = 'idle';
     } else if (this.action === 'atk-light' || this.action === 'atk-heavy') {
       const heavy = this.action === 'atk-heavy';
-      const hitAt = heavy ? 0.28 : 0.12;
-      if (this.actionT >= hitAt && this.actionT - dt < hitAt) this.resolvePlayerHit(heavy);
-      if (this.actionT >= (heavy ? 0.72 : 0.42)) this.action = 'idle';
+      const now = this.attackTiming();
+      if (!this.swingHit && this.actionT >= now.hitAt) {
+        this.swingHit = true;
+        this.resolvePlayerHit(heavy);
+      }
+      if (this.actionT >= now.end) this.action = 'idle';
     } else if (this.action === 'skill') {
-      if (this.actionT >= 0.18 && Math.floor(this.actionT * 8) !== Math.floor((this.actionT - dt) * 8)) {
+      if (this.actionT >= 0.16 && this.actionT <= 0.72 && Math.floor(this.actionT * 9) !== Math.floor((this.actionT - dt) * 9)) {
         this.resolveAoe(this.stats.cycloneR, (10 + this.stats.atk * 0.4) * this.stats.skillMul, false);
         this.vfx.burst(this.px, 1, this.pz, 0xdce8ff, 6);
       }
-      this.pyaw += dt * 10;
-      if (this.actionT >= 0.85) this.action = 'idle';
+      this.pyaw += dt * 11;
+      if (this.actionT >= 0.92) this.action = 'idle';
     } else if (this.action === 'ult') {
-      if (this.actionT >= 0.35 && this.actionT - dt < 0.35) {
+      if (this.actionT >= 0.42 && this.actionT - dt < 0.42) {
         this.resolveAoe(7.5, (70 + this.stats.atk) * this.stats.skillMul, true);
-        this.vfx.burst(this.px, 1.4, this.pz, 0xb9ccff, 18);
-        this.cam.addTrauma(0.55);
+        this.vfx.burst(this.px, 1.4, this.pz, 0xb9ccff, 22);
+        this.vfx.lunarFlash(this.px, this.pz);
+        this.applyHitstop(0.14);
+        this.cam.addTrauma(0.62);
         this.audio.ult();
       }
-      if (this.actionT >= 1.05) this.action = 'idle';
+      if (this.actionT >= 1.18) this.action = 'idle';
     }
     const moving = Math.hypot(i.moveX, i.moveZ) > 0.08;
     animateHeroine(this.heroine, this.time, moving, this.action.startsWith('atk') ? clamp(this.actionT / 0.3, 0, 1) : 0, this.action === 'dodge' ? this.actionT / 0.38 : 0, this.action === 'dodge' || this.action === 'skill' || this.action === 'ult' ? 1 : 0.15);
@@ -660,21 +703,39 @@ export class Game {
       this.action = 'atk-heavy';
     }
     this.actionT = 0;
+    this.swingHit = false;
+    this.bufLight = 0;
+    this.bufHeavy = 0;
+    const step = kind === 'heavy' ? 0.62 : this.combo >= 3 ? 0.48 : this.combo === 2 ? 0.34 : 0.26;
+    this.px += Math.sin(this.pyaw) * step;
+    this.pz += Math.cos(this.pyaw) * step;
+    const landed = this.resolveMove(this.px, this.pz);
+    this.px = landed.x; this.pz = landed.z;
     this.audio.swing();
-    this.vfx.slash(this.px + Math.sin(this.pyaw), 1.05, this.pz + Math.cos(this.pyaw), this.pyaw, kind === 'heavy');
+    this.vfx.slash(this.px + Math.sin(this.pyaw), 1.05, this.pz + Math.cos(this.pyaw), this.pyaw, kind === 'heavy', this.combo);
+  }
+
+  private attackTiming(): { hitAt: number; end: number } {
+    if (this.action === 'atk-heavy') return { hitAt: 0.32, end: 0.78 };
+    if (this.combo >= 3) return { hitAt: 0.2, end: 0.58 };
+    if (this.combo === 2) return { hitAt: 0.14, end: 0.4 };
+    return { hitAt: 0.1, end: 0.32 };
+  }
+
+  private applyHitstop(seconds: number): void {
+    this.hitstop = Math.max(this.hitstop, seconds);
+    this.lastHitstop = seconds;
   }
 
   private beginDodge(): void {
     this.action = 'dodge'; this.actionT = 0;
     this.iframe = this.stats.iframe;
+    this.dodgeGuard = Math.max(0.22, this.stats.iframe);
     this.stamina -= this.stats.dodgeCost;
     this.stamDelay = 0.35;
+    this.bufDodge = 0;
     this.audio.dodge();
     if (this.perkDodgeHeal) this.hp = Math.min(this.stats.maxHp, this.hp + 6);
-    if (this.foes.some((f) => f.alive && (f.state === 'windup' || f.state === 'lunge' || f.telegraph) && Math.hypot(f.x - this.px, f.z - this.pz) < 5)) {
-      this.perfectDodges++;
-      if (this.perfectDodges >= 5) this.unlock('dodge5');
-    }
     if (this.tutorialStep === 3) this.tutorialStep = 4;
   }
 
@@ -682,6 +743,7 @@ export class Game {
     this.action = 'skill'; this.actionT = 0;
     this.skillCd = this.stats.cycloneCd * this.perkCd;
     this.stamina -= 24; this.stamDelay = 0.4;
+    this.bufSkill = 0;
     this.audio.skill();
     if (this.tutorialStep === 4) this.tutorialStep = 5;
   }
@@ -690,10 +752,11 @@ export class Game {
 
   private resolvePlayerHit(heavy: boolean): void {
     const comboMul = 1 + (this.skills.combo ?? 0) * 0.08;
-    let dmg = (heavy ? (26 + this.stats.atk) * this.stats.heavyMul : (10 + this.combo * 3 + this.stats.atk * 0.6) * comboMul) * this.perkBlade * (1 + this.stats.comboBonus * 0.02);
+    const finisher = !heavy && this.combo >= 3 ? 1.35 : 1;
+    let dmg = (heavy ? (26 + this.stats.atk) * this.stats.heavyMul : (10 + this.combo * 3 + this.stats.atk * 0.6) * comboMul * finisher) * this.perkBlade * (1 + this.stats.comboBonus * 0.02);
     const crit = Math.random() < this.stats.crit;
     if (crit) dmg *= this.stats.critDmg;
-    const range = heavy ? 2.6 : 2.15;
+    const range = heavy ? 2.75 : this.combo >= 3 ? 2.45 : this.combo === 2 ? 2.3 : 2.05;
     let hit = false;
     for (const f of this.foes) {
       if (!f.alive) continue;
@@ -701,12 +764,13 @@ export class Game {
       const dist = Math.hypot(dx, dz);
       if (dist > range + f.radius) continue;
       if (Math.abs(wrapAngle(Math.atan2(dx, dz) - this.pyaw)) > (heavy ? 0.9 : 1.15)) continue;
-      this.hurtFoe(f, dmg, heavy || crit);
+      this.hurtFoe(f, dmg, heavy || crit, crit);
       hit = true;
     }
     if (hit) {
-      this.hitstop = heavy ? 0.08 : 0.045;
-      this.cam.addTrauma(heavy ? 0.32 : 0.16);
+      const stop = heavy ? 0.1 : this.combo >= 3 ? 0.075 : 0.034;
+      this.applyHitstop(crit ? stop + 0.028 : stop);
+      this.cam.addTrauma(heavy || this.combo >= 3 ? 0.34 : 0.14);
       this.audio.hit();
       const leech = this.stats.lifesteal + this.perkLeech;
       if (leech > 0) this.hp = Math.min(this.stats.maxHp, this.hp + dmg * leech);
@@ -717,11 +781,11 @@ export class Game {
   private resolveAoe(radius: number, dmg: number, ult: boolean): void {
     for (const f of this.foes) {
       if (!f.alive) continue;
-      if (dist2(this.px, this.pz, f.x, f.z) <= (radius + f.radius) ** 2) this.hurtFoe(f, dmg, ult);
+      if (dist2(this.px, this.pz, f.x, f.z) <= (radius + f.radius) ** 2) this.hurtFoe(f, dmg, ult, ult);
     }
   }
 
-  private hurtFoe(f: Foe, dmg: number, heavy: boolean): void {
+  private hurtFoe(f: Foe, dmg: number, heavy: boolean, crit = false): void {
     if (f.kind === 'shield' && !heavy && this.stats.pierce <= 0) {
       const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
       if (facing < 0.9) dmg *= 0.25;
@@ -730,9 +794,16 @@ export class Game {
     }
     f.hp -= dmg;
     this.lunar = Math.min(100, this.lunar + (heavy ? 14 : 8) * this.stats.charge);
-    this.vfx.burst(f.x, 1.1, f.z, 0xe8f0ff, heavy ? 12 : 7);
-    this.dmg.spawn(f.x, 1.8, f.z, String(Math.round(dmg)), heavy);
-    if (!isBoss(f.kind)) { f.state = 'stagger'; f.stateT = 0; }
+    this.vfx.burst(f.x, 1.1, f.z, crit ? 0xffe08a : 0xe8f0ff, crit ? 16 : heavy ? 12 : 7);
+    this.dmg.spawn(f.x, 1.8, f.z, String(Math.round(dmg)), crit || heavy);
+    const dx = f.x - this.px;
+    const dz = f.z - this.pz;
+    const len = Math.hypot(dx, dz) || 1;
+    const knock = heavy ? 0.62 : this.combo >= 3 ? 0.42 : 0.2;
+    f.x += (dx / len) * knock;
+    f.z += (dz / len) * knock;
+    f.flashT = crit || heavy ? 0.2 : 0.12;
+    if (!isBoss(f.kind)) { f.state = 'stagger'; f.stateT = heavy || this.combo >= 3 ? -0.12 : 0; }
     if (f.hp <= 0) this.killFoe(f);
   }
 
@@ -785,6 +856,7 @@ export class Game {
     for (const f of this.foes) {
       if (!f.alive) continue;
       f.cooldown = Math.max(0, f.cooldown - dt);
+      f.flashT = Math.max(0, f.flashT - dt);
       f.stateT += dt;
       const dx = this.px - f.x, dz = this.pz - f.z;
       const dist = Math.hypot(dx, dz) || 0.001;
@@ -1082,8 +1154,33 @@ export class Game {
     this.persist();
   }
 
+  private checkPerfectDodge(): void {
+    if (this.dodgeGuard <= 0) return;
+    const threat = this.foes.some((f) => f.alive && (f.state === 'lunge' || f.state === 'cleave' || f.state === 'shock' || f.state === 'slam' || Boolean(f.telegraph)) && Math.hypot(f.x - this.px, f.z - this.pz) < f.radius + 2.1);
+    if (threat) this.triggerPerfectDodge();
+  }
+
+  private triggerPerfectDodge(): void {
+    if (this.dodgeGuard <= 0) return;
+    this.perfectDodges++;
+    if (this.perfectDodges >= 5) this.unlock('dodge5');
+    this.stamina = Math.min(this.stats.maxStam, this.stamina + 14);
+    this.lunar = Math.min(100, this.lunar + 12);
+    this.applyHitstop(0.07);
+    this.vfx.lunarFlash(this.px, this.pz);
+    this.banner = '完美闪避';
+    this.bannerT = 0.8;
+    this.audio.dodge();
+    this.dodgeGuard = 0;
+  }
+
   private hurtPlayer(amount: number): void {
-    if (this.iframe > 0 || this.mode !== 'play') return;
+    if (this.mode !== 'play' && this.mode !== 'tutorial') return;
+    if (this.dodgeGuard > 0) {
+      this.triggerPerfectDodge();
+      return;
+    }
+    if (this.iframe > 0) return;
     amount *= this.scale.dmg;
     if (this.shield > 0) {
       const soak = Math.min(this.shield, amount);
@@ -1333,6 +1430,23 @@ export class Game {
       f.root.position.z = f.z;
       f.root.rotation.y = f.yaw;
       f.root.visible = f.alive;
+      f.root.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        if (!mat || !('emissive' in mat)) return;
+        if (mat.userData.baseEmissive === undefined) {
+          mat.userData.baseEmissive = mat.emissive.getHex();
+          mat.userData.baseIntensity = mat.emissiveIntensity;
+        }
+        if (f.flashT > 0) {
+          mat.emissive.set(0xffffff);
+          mat.emissiveIntensity = 0.9;
+        } else {
+          mat.emissive.setHex(mat.userData.baseEmissive as number);
+          mat.emissiveIntensity = mat.userData.baseIntensity as number;
+        }
+      });
     }
   }
 
