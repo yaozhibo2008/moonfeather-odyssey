@@ -11,6 +11,8 @@ export class Atmosphere {
   private count: number;
   private sky: THREE.Mesh;
   night = 1;
+  private biomeColor = 0x121a2c;
+  private biomeDensity = 0.02;
 
   constructor(scene: THREE.Scene, quality: Quality) {
     this.hemi = new THREE.HemisphereLight(0x8ea4d8, 0x1a2230, 0.42);
@@ -90,6 +92,19 @@ export class Atmosphere {
     this.snow.geometry.setDrawRange(0, Math.min(next, this.count));
   }
 
+  setBiome(color: number, density: number, scene: THREE.Scene): void {
+    this.biomeColor = color;
+    this.biomeDensity = density;
+    this.applyBiome(scene);
+  }
+
+  private applyBiome(scene: THREE.Scene): void {
+    const fog = scene.fog as THREE.FogExp2;
+    fog.color.set(this.biomeColor);
+    fog.density = this.biomeDensity;
+    (scene.background as THREE.Color).set(this.biomeColor);
+  }
+
   update(dt: number, player: THREE.Vector3, scene: THREE.Scene): void {
     this.timeOfDay = (this.timeOfDay + dt / 240) % 1;
     const sunAng = this.timeOfDay * Math.PI * 2;
@@ -115,10 +130,7 @@ export class Atmosphere {
     this.moonFill.position.set(player.x, player.y + 6, player.z);
     this.moonFill.intensity = moon ? 6 : 1.5;
 
-    const fog = scene.fog as THREE.FogExp2;
-    fog.color.set(moon ? 0x121a2c : 0x9bb0cc);
-    fog.density = moon ? 0.022 : 0.014;
-    (scene.background as THREE.Color).copy(fog.color);
+    this.applyBiome(scene);
     this.sky.position.copy(player);
 
     const pos = this.snowPos;

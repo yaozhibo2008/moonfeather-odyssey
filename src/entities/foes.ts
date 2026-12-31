@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 
-export type FoeKind = 'wolf' | 'sentinel' | 'boss';
+export type FoeKind =
+  | 'wolf' | 'sentinel' | 'bear' | 'owl' | 'summoner' | 'shield' | 'assassin' | 'gargoyle' | 'wisp'
+  | 'boss1' | 'boss2' | 'boss3';
 
 export interface Foe {
   id: string;
   kind: FoeKind;
+  name: string;
   x: number;
+  y: number;
   z: number;
   yaw: number;
   hp: number;
@@ -17,15 +21,33 @@ export interface Foe {
   cooldown: number;
   hitOnce: boolean;
   phase: number;
+  xp: number;
+  gold: number;
   root: THREE.Group;
   telegraph: THREE.Mesh | null;
+  region: string;
 }
 
 function std(color: number, extras: THREE.MeshStandardMaterialParameters = {}): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.12, ...extras });
 }
 
-export function createWolf(id: string, x: number, z: number): Foe {
+function finish(root: THREE.Group, x: number, z: number): void {
+  root.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
+  });
+  root.position.set(x, 0, z);
+}
+
+function base(id: string, kind: FoeKind, name: string, x: number, z: number, hp: number, radius: number, xp: number, gold: number, region: string, root: THREE.Group): Foe {
+  finish(root, x, z);
+  return {
+    id, kind, name, x, y: 0, z, yaw: 0, hp, maxHp: hp, radius, alive: true,
+    state: 'idle', stateT: 0, cooldown: 0.4, hitOnce: false, phase: 1, xp, gold, root, telegraph: null, region,
+  };
+}
+
+export function createWolf(id: string, x: number, z: number, region = 'lake'): Foe {
   const root = new THREE.Group();
   const fur = std(0x8aa0b8, { roughness: 0.7 });
   const dark = std(0x3a4a60);
@@ -34,87 +56,134 @@ export function createWolf(id: string, x: number, z: number): Foe {
   body.position.y = 0.48;
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 7, 6), fur);
   head.position.set(0, 0.58, 0.48);
-  const snout = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.28, 6), dark);
-  snout.rotation.x = Math.PI / 2;
-  snout.position.set(0, 0.52, 0.7);
-  const earL = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.2, 5), dark);
-  const earR = earL.clone();
-  earL.position.set(-0.1, 0.78, 0.42);
-  earR.position.set(0.1, 0.78, 0.42);
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.45, 5), fur);
-  tail.position.set(0, 0.55, -0.55);
-  tail.rotation.x = -0.8;
-  root.add(body, head, snout, earL, earR, tail);
-  for (const sx of [-0.16, 0.16]) {
-    for (const sz of [-0.22, 0.22]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.36, 5), dark);
-      leg.position.set(sx, 0.18, sz);
-      root.add(leg);
-    }
+  root.add(body, head);
+  for (const sx of [-0.16, 0.16]) for (const sz of [-0.22, 0.22]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.36, 5), dark);
+    leg.position.set(sx, 0.18, sz);
+    root.add(leg);
   }
-  root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
-  });
-  root.position.set(x, 0, z);
-  return {
-    id, kind: 'wolf', x, z, yaw: 0, hp: 48, maxHp: 48, radius: 0.7, alive: true,
-    state: 'idle', stateT: 0, cooldown: 0, hitOnce: false, phase: 1, root, telegraph: null,
-  };
+  return base(id, 'wolf', '霜蚀狼', x, z, 48, 0.7, 18, 6, region, root);
 }
 
-export function createSentinel(id: string, x: number, z: number): Foe {
+export function createSentinel(id: string, x: number, z: number, region = 'lake'): Foe {
   const root = new THREE.Group();
   const ice = std(0x9ec8e6, { roughness: 0.25, metalness: 0.35, emissive: 0x1a3a58, emissiveIntensity: 0.25 });
-  const core = std(0xdff3ff, { emissive: 0x7ec8ff, emissiveIntensity: 1.1, roughness: 0.2 });
   const body = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), ice);
   body.position.y = 1.15;
   body.scale.set(0.8, 1.3, 0.8);
   const head = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), ice);
   head.position.y = 1.95;
-  const gem = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 6), core);
-  gem.position.set(0, 1.95, 0.18);
-  const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 1.6, 6), ice);
-  staff.position.set(0.42, 1.1, 0.1);
-  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), core);
-  orb.position.set(0.42, 1.95, 0.1);
-  root.add(body, head, gem, staff, orb);
-  root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
-  });
-  root.position.set(x, 0, z);
-  return {
-    id, kind: 'sentinel', x, z, yaw: 0, hp: 62, maxHp: 62, radius: 0.65, alive: true,
-    state: 'idle', stateT: 0, cooldown: 0, hitOnce: false, phase: 1, root, telegraph: null,
-  };
+  root.add(body, head);
+  return base(id, 'sentinel', '寒冰哨卫', x, z, 62, 0.65, 22, 8, region, root);
 }
 
-export function createBoss(x: number, z: number): Foe {
+export function createBear(id: string, x: number, z: number, region = 'lake'): Foe {
+  const root = new THREE.Group();
+  const fur = std(0xc9d4e4, { roughness: 0.8 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.55, 0.9, 4, 6), fur);
+  body.rotation.z = Math.PI / 2;
+  body.position.y = 0.7;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 7, 6), fur);
+  head.position.set(0, 0.85, 0.7);
+  root.add(body, head);
+  return base(id, 'bear', '雪原巨熊', x, z, 120, 1.05, 36, 14, region, root);
+}
+
+export function createOwl(id: string, x: number, z: number, region = 'forest'): Foe {
+  const root = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 6), std(0x3a3450));
+  body.position.y = 1.8;
+  const wingL = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.35), std(0x5a4a78, { side: THREE.DoubleSide }));
+  const wingR = wingL.clone();
+  wingL.position.set(-0.55, 1.8, 0);
+  wingR.position.set(0.55, 1.8, 0);
+  root.add(body, wingL, wingR);
+  const foe = base(id, 'owl', '月蚀夜枭', x, z, 54, 0.6, 24, 9, region, root);
+  foe.y = 1.6;
+  return foe;
+}
+
+export function createSummoner(id: string, x: number, z: number, region = 'forest'): Foe {
+  const root = new THREE.Group();
+  const robe = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.6, 7), std(0x2a2438, { emissive: 0x3a2060, emissiveIntensity: 0.3 }));
+  robe.position.y = 0.9;
+  const hood = new THREE.Mesh(new THREE.SphereGeometry(0.24, 7, 6), std(0x1a1428));
+  hood.position.y = 1.75;
+  root.add(robe, hood);
+  return base(id, 'summoner', '暗影唤灵师', x, z, 70, 0.6, 28, 12, region, root);
+}
+
+export function createShield(id: string, x: number, z: number, region = 'temple'): Foe {
+  const root = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.8, 4, 6), std(0x8aa0b4, { metalness: 0.4 }));
+  body.position.y = 0.9;
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.1, 0.12), std(0xb7d4ea, { metalness: 0.5, roughness: 0.25 }));
+  shield.position.set(0, 0.95, 0.45);
+  shield.name = 'shield';
+  root.add(body, shield);
+  return base(id, 'shield', '冰晶盾卫', x, z, 110, 0.75, 32, 12, region, root);
+}
+
+export function createAssassin(id: string, x: number, z: number, region = 'forest'): Foe {
+  const root = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.7, 4, 6), std(0x2c2438));
+  body.position.y = 0.8;
+  const hood = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.4, 6), std(0x1a1424));
+  hood.position.y = 1.4;
+  root.add(body, hood);
+  return base(id, 'assassin', '蚀羽刺客', x, z, 58, 0.5, 26, 11, region, root);
+}
+
+export function createGargoyle(id: string, x: number, z: number, region = 'temple'): Foe {
+  const root = new THREE.Group();
+  const stone = std(0x7a8494, { roughness: 0.7 });
+  const body = new THREE.Mesh(new THREE.DodecahedronGeometry(0.7, 0), stone);
+  body.position.y = 1.1;
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.5), stone);
+  wing.position.y = 1.4;
+  root.add(body, wing);
+  return base(id, 'gargoyle', '沉没石像鬼', x, z, 160, 0.95, 40, 16, region, root);
+}
+
+export function createWisp(id: string, x: number, z: number, region = 'forest'): Foe {
+  const root = new THREE.Group();
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), std(0xb9a0ff, { emissive: 0x8a6cff, emissiveIntensity: 1.2, transparent: true, opacity: 0.85 }));
+  orb.position.y = 1.1;
+  root.add(orb);
+  return base(id, 'wisp', '蚀影游灵', x, z, 22, 0.4, 6, 2, region, root);
+}
+
+export function createBoss1(x: number, z: number): Foe {
   const root = new THREE.Group();
   const ice = std(0x7ea8c8, { roughness: 0.3, metalness: 0.4, emissive: 0x16324c, emissiveIntensity: 0.3 });
-  const crownMat = std(0xd7ecff, { metalness: 0.55, roughness: 0.2, emissive: 0x6aa0d8, emissiveIntensity: 0.6 });
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.7, 1.1, 4, 8), ice);
   body.position.y = 1.35;
-  const shoulderL = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38, 0), ice);
-  const shoulderR = shoulderL.clone();
-  shoulderL.position.set(-0.85, 1.85, 0);
-  shoulderR.position.set(0.85, 1.85, 0);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 6), ice);
-  head.position.y = 2.25;
-  const crown = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.55, 6), crownMat);
+  const crown = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.55, 6), std(0xd7ecff, { emissive: 0x6aa0d8, emissiveIntensity: 0.6 }));
   crown.position.y = 2.7;
-  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.6, 0.28), crownMat);
-  blade.position.set(1.05, 1.2, 0.2);
-  blade.name = 'blade';
-  root.add(body, shoulderL, shoulderR, head, crown, blade);
+  root.add(body, crown);
   root.scale.setScalar(1.15);
-  root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).castShadow = true;
-  });
-  root.position.set(x, 0, z);
-  return {
-    id: 'boss-frostcrown', kind: 'boss', x, z, yaw: Math.PI, hp: 420, maxHp: 420, radius: 1.35, alive: true,
-    state: 'idle', stateT: 0, cooldown: 1.2, hitOnce: false, phase: 1, root, telegraph: null,
-  };
+  return base('boss-frostcrown', 'boss1', '冰冠守卫·霜穹', x, z, 420, 1.35, 180, 80, 'lake', root);
+}
+
+export function createBoss2(x: number, z: number): Foe {
+  const root = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.ConeGeometry(0.7, 2.2, 7), std(0x3a2a55, { emissive: 0x4a2870, emissiveIntensity: 0.35 }));
+  body.position.y = 1.3;
+  const wing = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.8), std(0x6a4a88, { side: THREE.DoubleSide }));
+  wing.position.y = 1.6;
+  root.add(body, wing);
+  return base('boss-youling', 'boss2', '蚀羽林主·幽翎', x, z, 520, 1.4, 240, 110, 'forest', root);
+}
+
+export function createBoss3(x: number, z: number): Foe {
+  const root = new THREE.Group();
+  const core = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9, 0), std(0x2a1838, { emissive: 0xff6a88, emissiveIntensity: 0.7 }));
+  core.position.y = 1.8;
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1.4, 0.08, 6, 20), std(0xf0d0ff, { emissive: 0xaa88ff, emissiveIntensity: 0.8 }));
+  ring.position.y = 1.8;
+  ring.rotation.x = Math.PI / 2;
+  root.add(core, ring);
+  return base('boss-arbiter', 'boss3', '月蚀之核·暗月仲裁者', x, z, 780, 1.6, 400, 180, 'arena', root);
 }
 
 export function makeTelegraph(kind: 'ring' | 'line' | 'circle', color = 0x7ec8ff): THREE.Mesh {
@@ -126,4 +195,8 @@ export function makeTelegraph(kind: 'ring' | 'line' | 'circle', color = 0x7ec8ff
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.06;
   return mesh;
+}
+
+export function isBoss(kind: FoeKind): boolean {
+  return kind === 'boss1' || kind === 'boss2' || kind === 'boss3';
 }

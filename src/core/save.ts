@@ -1,18 +1,36 @@
+import type { Item } from '../progress/inventory';
+
 export const SAVE_KEY = 'moonfeather_odyssey_save_v1';
 
 export interface SaveData {
-  version: 1;
+  version: 1 | 2;
   x: number;
   z: number;
   yaw: number;
   hp: number;
   lunar: number;
-  campLit: boolean;
-  lakeLit: boolean;
-  bossDead: boolean;
-  wolfDead: boolean[];
-  sentinelDead: boolean;
+  campLit?: boolean;
+  lakeLit?: boolean;
+  bossDead?: boolean;
+  wolfDead?: boolean[];
+  sentinelDead?: boolean;
   playTime: number;
+  level?: number;
+  xp?: number;
+  gold?: number;
+  skillPoints?: number;
+  skills?: Record<string, number>;
+  bag?: Item[];
+  weapon?: Item | null;
+  amulet?: Item | null;
+  potions?: number;
+  shards?: number;
+  quest?: number;
+  feathers?: number[];
+  lights?: boolean[];
+  deadIds?: string[];
+  cleared?: boolean;
+  forestKills?: number;
 }
 
 export function hasSave(): boolean {
@@ -24,15 +42,48 @@ export function loadSave(): SaveData | null {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
     const data = JSON.parse(raw) as SaveData;
-    if (data.version !== 1) return null;
-    return data;
+    if (data.version !== 1 && data.version !== 2) return null;
+    return migrate(data);
   } catch {
     return null;
   }
 }
 
+export function migrate(data: SaveData): SaveData {
+  const lights = data.lights ?? [true, Boolean(data.lakeLit), false, false, false];
+  if (data.campLit === false) lights[0] = false;
+  if (data.lakeLit) lights[1] = true;
+  const deadIds = data.deadIds ?? [];
+  if (data.bossDead && !deadIds.includes('boss-frostcrown')) deadIds.push('boss-frostcrown');
+  if (data.sentinelDead && !deadIds.includes('sentinel-1')) deadIds.push('sentinel-1');
+  data.wolfDead?.forEach((dead, i) => {
+    const id = `wolf-${i + 1}`;
+    if (dead && !deadIds.includes(id)) deadIds.push(id);
+  });
+  return {
+    ...data,
+    version: 2,
+    level: data.level ?? 1,
+    xp: data.xp ?? 0,
+    gold: data.gold ?? 20,
+    skillPoints: data.skillPoints ?? 0,
+    skills: data.skills ?? {},
+    bag: data.bag ?? [],
+    weapon: data.weapon ?? null,
+    amulet: data.amulet ?? null,
+    potions: data.potions ?? 2,
+    shards: data.shards ?? 0,
+    quest: data.quest ?? 1,
+    feathers: data.feathers ?? [],
+    lights,
+    deadIds,
+    cleared: data.cleared ?? false,
+    forestKills: data.forestKills ?? 0,
+  };
+}
+
 export function writeSave(data: SaveData): void {
-  localStorage.setItem(SAVE_KEY, JSON.stringify(data));
+  localStorage.setItem(SAVE_KEY, JSON.stringify({ ...data, version: 2 }));
 }
 
 export function clearSave(): void {

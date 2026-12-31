@@ -1,31 +1,29 @@
 import * as THREE from 'three';
+import { FEATHERS, LIGHTHOUSES, NPCS, REGION_NAME, SKILLS, regionAt, xpForLevel, type RegionId } from '../content/data';
 import { Input } from '../core/input';
 import { clamp, dist2, wrapAngle } from '../core/math';
 import { hasSave, loadSave, writeSave, type SaveData } from '../core/save';
 import { loadSettings, saveSettings, type Settings } from '../core/settings';
+import {
+  createAssassin, createBear, createBoss1, createBoss2, createBoss3, createGargoyle, createOwl,
+  createSentinel, createShield, createSummoner, createWisp, createWolf, isBoss, makeTelegraph, type Foe,
+} from '../entities/foes';
 import { animateHeroine, createHeroine, type HeroineRig } from '../entities/heroine';
-import { createBoss, createSentinel, createWolf, makeTelegraph, type Foe } from '../entities/foes';
 import { DamageLayer, Vfx } from '../combat/vfx';
+import { rollItem, sellValue, type Item } from '../progress/inventory';
+import { deriveStats, type DerivedStats } from '../progress/stats';
 import { Atmosphere } from '../render/atmosphere';
 import { profileFor } from '../render/quality';
 import { RenderStack } from '../render/renderer';
 import { AudioSys } from '../systems/audio';
 import { CameraRig } from '../systems/camera';
 import { Overlay } from '../ui/overlay';
-import { buildWorld, collide, regionAt, setLighthouse, type WorldRefs } from '../world/world';
+import { biomeFog, buildWorld, collide, setLighthouseLit, type WorldRefs } from '../world/world';
 
-interface Bolt {
-  mesh: THREE.Mesh;
-  x: number;
-  z: number;
-  vx: number;
-  vz: number;
-  life: number;
-  dmg: number;
-}
+interface Bolt { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number; life: number; dmg: number }
+interface Drop { mesh: THREE.Mesh; x: number; z: number; item: Item | null; gold: number; potion: boolean }
 
 const STEP = 1 / 60;
-const ELDER = { x: -4.2, z: 3.1 };
 
 export class Game {
   private settings: Settings;
@@ -42,9 +40,9 @@ export class Game {
   private dmg: DamageLayer;
   private foes: Foe[] = [];
   private bolts: Bolt[] = [];
-  private npc: THREE.Group;
+  private drops: Drop[] = [];
 
-  private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' = 'title';
+  private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' = 'title';
   private px = 0;
   private pz = 4;
   private pyaw = 0;
@@ -60,7 +58,7 @@ export class Game {
   private hitstop = 0;
   private stamDelay = 0;
   private lockId: string | null = null;
-  private region: 'camp' | 'lake' = 'camp';
+  private region: RegionId = 'camp';
   private banner = '';
   private bannerT = 0;
   private playTime = 0;
@@ -70,13 +68,27 @@ export class Game {
   private fpsAcc = 0;
   private fpsN = 0;
   private time = 0;
-  private bossArmed = false;
   private afterT = 0;
+  private level = 1;
+  private xp = 0;
+  private gold = 20;
+  private skillPoints = 0;
+  private skills: Record<string, number> = {};
+  private bag: Item[] = [];
+  private weapon: Item | null = null;
+  private amulet: Item | null = null;
+  private potions = 2;
+  private shards = 0;
+  private quest = 1;
+  private feathers: number[] = [];
+  private forestKills = 0;
+  private cleared = false;
+  private stats: DerivedStats = deriveStats(1, {}, null, null);
+  private wispSeq = 0;
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
     this.settings = loadSettings();
-    const profile = profileFor(this.settings.quality, 0);
-    this.render = new RenderStack(canvas, profile);
+    this.render = new RenderStack(canvas, profileFor(this.settings.quality, 0));
     this.input = new Input(canvas);
     this.audio = new AudioSys(this.settings);
     this.ui = new Overlay(uiRoot, this.settings);
@@ -88,8 +100,6 @@ export class Game {
     this.vfx = new Vfx(this.settings.quality);
     this.scene.add(this.vfx.group);
     this.dmg = new DamageLayer(uiRoot);
-    this.npc = this.makeElder();
-    this.scene.add(this.npc);
     this.spawnFoes();
     this.render.bindScene(this.scene);
     this.applySettings(this.settings);
@@ -101,7 +111,7 @@ export class Game {
       this.render.resize();
       this.ui.setMode(this.ui.mode);
     });
-    window.addEventListener('pointerdown', () => this.audio.unlock(), { once: false });
+    window.addEventListener('pointerdown', () => this.audio.unlock());
     window.addEventListener('keydown', () => this.audio.unlock(), { once: true });
   }
 
@@ -118,44 +128,48 @@ export class Game {
     window.__app = { renderer: this.render.renderer };
   }
 
+  private refreshStats(): void {
+    this.stats = deriveStats(this.level, this.skills, this.weapon, this.amulet);
+    this.hp = Math.min(this.hp, this.stats.maxHp);
+  }
+
   private bindUi(): void {
     this.ui.onContinue = () => {
       this.audio.unlock();
-      this.audio.ui();
       const save = loadSave();
       if (save) this.applySave(save);
       this.enterPlay();
     };
     this.ui.onNew = () => {
       this.audio.unlock();
-      this.audio.ui();
       this.resetRun();
       this.enterPlay();
     };
     this.ui.onResume = () => {
-      this.audio.ui();
       if (this.mode === 'dead') this.revive();
       else this.enterPlay();
     };
     this.ui.onSave = () => {
-      this.audio.ui();
       this.persist();
       this.banner = '进度已保存';
       this.bannerT = 1.6;
     };
     this.ui.onTitle = () => {
-      this.audio.ui();
       this.mode = 'title';
       this.ui.hasSave = hasSave();
       this.ui.setMode('title');
       this.audio.setMode('menu');
     };
     this.ui.onSettings = (s) => this.applySettings(s);
-    this.ui.onDialogueClose = () => {
-      this.audio.ui();
-      this.mode = 'play';
-      this.ui.setMode('play');
-    };
+    this.ui.onDialogueClose = () => this.enterPlay();
+    this.ui.onPanelClose = () => this.enterPlay();
+    this.ui.onEquip = (uid) => this.equip(uid);
+    this.ui.onSell = (uid) => this.sell(uid);
+    this.ui.onSkill = (id) => this.spendSkill(id);
+    this.ui.onBuy = (kind) => this.buy(kind);
+    this.ui.onForge = (slot) => this.forge(slot);
+    this.ui.onTravel = (id) => this.travel(id);
+    this.ui.onVictoryClose = () => this.enterPlay();
   }
 
   private bindTouch(): void {
@@ -167,10 +181,7 @@ export class Game {
       let x = (e.clientX - (r.left + r.width / 2)) / (r.width / 2);
       let z = (e.clientY - (r.top + r.height / 2)) / (r.height / 2);
       const l = Math.hypot(x, z);
-      if (l > 1) {
-        x /= l;
-        z /= l;
-      }
+      if (l > 1) { x /= l; z /= l; }
       this.input.stickX = x;
       this.input.stickZ = z;
       knob.style.transform = `translate(${x * 28}px, ${z * 28}px)`;
@@ -180,9 +191,7 @@ export class Game {
       stick.setPointerCapture(e.pointerId);
       setStick(e);
     });
-    stick.addEventListener('pointermove', (e) => {
-      if (e.pointerId === sid) setStick(e);
-    });
+    stick.addEventListener('pointermove', (e) => { if (e.pointerId === sid) setStick(e); });
     const clear = (e: PointerEvent) => {
       if (e.pointerId !== sid) return;
       sid = null;
@@ -192,9 +201,8 @@ export class Game {
     };
     stick.addEventListener('pointerup', clear);
     stick.addEventListener('pointercancel', clear);
-
     this.ui.root.querySelectorAll<HTMLButtonElement>('[data-act]').forEach((btn) => {
-      const fire = (ev: Event) => {
+      btn.addEventListener('pointerdown', (ev) => {
         ev.preventDefault();
         this.audio.unlock();
         const act = btn.dataset.act;
@@ -205,8 +213,9 @@ export class Game {
         if (act === 'ult') this.input.pulse('ult');
         if (act === 'lock') this.input.pulse('lock');
         if (act === 'interact') this.input.pulse('interact');
-      };
-      btn.addEventListener('pointerdown', fire);
+        if (act === 'bag') this.openBag();
+        if (act === 'potion') this.drink();
+      });
     });
   }
 
@@ -222,157 +231,118 @@ export class Game {
     this.cam.shakeEnabled = s.shake;
     this.audio.settings = s;
     this.audio.applyVolumes();
-    this.scene.traverse((o) => {
-      const light = o as THREE.Light;
-      if ((light as THREE.DirectionalLight).isDirectionalLight) {
-        (light as THREE.DirectionalLight).castShadow = profile.shadows;
-      }
-    });
   }
 
   private enterPlay(): void {
     this.mode = 'play';
     this.ui.setMode('play');
-    this.audio.setMode(this.region === 'lake' ? 'combat' : 'explore');
   }
 
   private resetRun(): void {
-    this.px = 0;
-    this.pz = 4;
-    this.pyaw = 0;
-    this.hp = 100;
-    this.stamina = 100;
-    this.lunar = 0;
-    this.skillCd = 0;
-    this.playTime = 0;
-    this.lockId = null;
-    this.bossArmed = false;
-    setLighthouse(this.world, 'camp', true);
-    setLighthouse(this.world, 'lake', false);
+    this.px = 0; this.pz = 4; this.pyaw = 0;
+    this.level = 1; this.xp = 0; this.gold = 20; this.skillPoints = 0;
+    this.skills = {}; this.bag = []; this.weapon = rollItem('weapon', 1); this.amulet = null;
+    this.potions = 2; this.shards = 0; this.quest = 1; this.feathers = [];
+    this.forestKills = 0; this.cleared = false; this.lunar = 0; this.playTime = 0;
+    this.refreshStats();
+    this.hp = this.stats.maxHp;
+    this.stamina = this.stats.maxStam;
+    for (const lh of this.world.lights) setLighthouseLit(this.world, lh.id, lh.id === 1);
+    for (const f of this.world.feathers) { f.taken = false; f.mesh.visible = true; }
     this.spawnFoes();
   }
 
   private applySave(s: SaveData): void {
-    this.px = s.x;
-    this.pz = s.z;
-    this.pyaw = s.yaw;
-    this.hp = s.hp;
-    this.lunar = s.lunar;
-    this.playTime = s.playTime;
-    setLighthouse(this.world, 'camp', s.campLit);
-    setLighthouse(this.world, 'lake', s.lakeLit);
-    this.spawnFoes(s);
+    this.px = s.x; this.pz = s.z; this.pyaw = s.yaw;
+    this.hp = s.hp; this.lunar = s.lunar; this.playTime = s.playTime;
+    this.level = s.level ?? 1; this.xp = s.xp ?? 0; this.gold = s.gold ?? 20;
+    this.skillPoints = s.skillPoints ?? 0; this.skills = s.skills ?? {};
+    this.bag = s.bag ?? []; this.weapon = s.weapon ?? null; this.amulet = s.amulet ?? null;
+    this.potions = s.potions ?? 2; this.shards = s.shards ?? 0; this.quest = s.quest ?? 1;
+    this.feathers = s.feathers ?? []; this.cleared = s.cleared ?? false; this.forestKills = s.forestKills ?? 0;
+    this.refreshStats();
+    (s.lights ?? [true, false, false, false, false]).forEach((lit, i) => setLighthouseLit(this.world, i + 1, lit));
+    for (const f of this.world.feathers) {
+      f.taken = this.feathers.includes(f.id);
+      f.mesh.visible = !f.taken;
+    }
+    this.spawnFoes(s.deadIds ?? []);
   }
 
   private persist(): void {
     const data: SaveData = {
-      version: 1,
-      x: this.px,
-      z: this.pz,
-      yaw: this.pyaw,
-      hp: this.hp,
-      lunar: this.lunar,
-      campLit: this.world.campLit,
-      lakeLit: this.world.lakeLit,
-      bossDead: !this.foes.some((f) => f.kind === 'boss' && f.alive),
-      wolfDead: this.foes.filter((f) => f.kind === 'wolf').map((f) => !f.alive),
-      sentinelDead: !this.foes.some((f) => f.kind === 'sentinel' && f.alive),
-      playTime: this.playTime,
+      version: 2, x: this.px, z: this.pz, yaw: this.pyaw, hp: this.hp, lunar: this.lunar, playTime: this.playTime,
+      level: this.level, xp: this.xp, gold: this.gold, skillPoints: this.skillPoints, skills: this.skills,
+      bag: this.bag, weapon: this.weapon, amulet: this.amulet, potions: this.potions, shards: this.shards,
+      quest: this.quest, feathers: this.feathers, lights: this.world.lights.map((l) => l.lit),
+      deadIds: this.foes.filter((f) => !f.alive && f.kind !== 'wisp').map((f) => f.id),
+      cleared: this.cleared, forestKills: this.forestKills,
     };
     writeSave(data);
     this.ui.hasSave = true;
   }
 
-  private spawnFoes(save?: SaveData): void {
+  private spawnFoes(dead: string[] = []): void {
     for (const f of this.foes) this.scene.remove(f.root);
     this.foes = [];
-    const wolves = [
-      createWolf('wolf-1', -8, 62),
-      createWolf('wolf-2', 10, 68),
-      createWolf('wolf-3', 4, 76),
-    ];
-    wolves.forEach((w, i) => {
-      if (save?.wolfDead[i]) w.alive = false;
-      w.root.visible = w.alive;
-      this.scene.add(w.root);
-      this.foes.push(w);
-    });
-    const sen = createSentinel('sentinel-1', -12, 74);
-    if (save?.sentinelDead) sen.alive = false;
-    sen.root.visible = sen.alive;
-    this.scene.add(sen.root);
-    this.foes.push(sen);
-    const boss = createBoss(0, 86);
-    if (save?.bossDead) {
-      boss.alive = false;
-      boss.hp = 0;
-    }
-    boss.root.visible = boss.alive;
-    this.scene.add(boss.root);
-    this.foes.push(boss);
-  }
-
-  private makeElder(): THREE.Group {
-    const g = new THREE.Group();
-    g.position.set(ELDER.x, 0, ELDER.z);
-    const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 1.2, 7), new THREE.MeshStandardMaterial({ color: 0x4d5870, roughness: 0.8 }));
-    robe.position.y = 0.7;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 8, 6), new THREE.MeshStandardMaterial({ color: 0xe6d2c4 }));
-    head.position.y = 1.45;
-    const hood = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.4, 6), new THREE.MeshStandardMaterial({ color: 0x2c3548 }));
-    hood.position.y = 1.62;
-    g.add(robe, head, hood);
-    return g;
+    const add = (f: Foe) => {
+      if (dead.includes(f.id)) { f.alive = false; f.hp = 0; f.root.visible = false; }
+      this.scene.add(f.root);
+      this.foes.push(f);
+    };
+    add(createWolf('wolf-1', -8, 62));
+    add(createWolf('wolf-2', 10, 68));
+    add(createWolf('wolf-3', 4, 76));
+    add(createSentinel('sentinel-1', -12, 74));
+    add(createBear('bear-1', 16, 60));
+    add(createBoss1(0, 90));
+    add(createOwl('owl-1', 78, 80));
+    add(createOwl('owl-2', 104, 100));
+    add(createSummoner('summoner-1', 92, 108));
+    add(createAssassin('assassin-1', 70, 96));
+    add(createWolf('wolf-4', 84, 72, 'forest'));
+    add(createBoss2(96, 100));
+    add(createShield('shield-1', 74, 160));
+    add(createShield('shield-2', 98, 172));
+    add(createGargoyle('gargoyle-1', 86, 150));
+    add(createGargoyle('gargoyle-2', 100, 180));
+    add(createSentinel('sentinel-2', 68, 176, 'temple'));
+    add(createAssassin('assassin-2', -12, 248, 'arena'));
+    add(createBear('bear-2', 14, 250, 'arena'));
+    add(createSummoner('summoner-2', 10, 274, 'arena'));
+    add(createBoss3(0, 262));
   }
 
   private frame(dt: number): void {
     this.time += dt;
-    this.fpsAcc += dt;
-    this.fpsN++;
-    if (this.fpsAcc >= 0.4) {
-      this.fps = this.fpsN / this.fpsAcc;
-      this.fpsAcc = 0;
-      this.fpsN = 0;
-    }
-
+    this.fpsAcc += dt; this.fpsN++;
+    if (this.fpsAcc >= 0.4) { this.fps = this.fpsN / this.fpsAcc; this.fpsAcc = 0; this.fpsN = 0; }
     this.input.sampleMove();
-    if (this.input.intents.pause) {
-      if (this.mode === 'play') {
-        this.mode = 'pause';
-        this.ui.setMode('pause');
-      } else if (this.mode === 'pause') {
-        this.enterPlay();
-      }
+    const i = this.input.intents;
+    if (i.pause) {
+      if (this.mode === 'play') { this.mode = 'pause'; this.ui.setMode('pause'); }
+      else if (this.mode === 'pause') this.enterPlay();
     }
-
     if (this.mode === 'play') {
+      if (i.skills) this.openSkills();
+      if (i.bag) this.openBag();
+      if (i.potion) this.drink();
       this.acc += dt;
-      while (this.acc >= STEP) {
-        this.simulate(STEP);
-        this.acc -= STEP;
-      }
+      while (this.acc >= STEP) { this.simulate(STEP); this.acc -= STEP; }
     } else {
-      this.heroine.root.position.set(this.px, 0, this.pz);
-      this.heroine.root.rotation.y = this.pyaw;
       animateHeroine(this.heroine, this.time, false, 0, 0, 0.1);
     }
-
     const target = new THREE.Vector3(this.px, 0, this.pz);
     const lock = this.lockTarget();
-    this.cam.update(
-      this.render.camera,
-      target,
-      lock ? new THREE.Vector3(lock.x, 1.2, lock.z) : null,
-      dt,
-      this.time,
-      this.mode === 'title',
-    );
+    this.cam.update(this.render.camera, target, lock ? new THREE.Vector3(lock.x, 1.2, lock.z) : null, dt, this.time, this.mode === 'title');
+    const fog = biomeFog(this.region);
+    this.atmos.setBiome(fog.color, fog.density, this.scene);
     this.atmos.update(dt, target, this.scene);
     this.render.renderer.toneMappingExposure = this.atmos.rendererExposureHint;
     this.vfx.update(dt);
     this.heroine.root.position.set(this.px, 0, this.pz);
     this.heroine.root.rotation.y = this.pyaw;
-    this.syncFoes();
+    this.syncWorld();
     this.render.render(this.scene);
     this.drawUi();
     this.dmg.update(dt, this.render.camera, innerWidth, innerHeight);
@@ -381,10 +351,7 @@ export class Game {
 
   private simulate(dt: number): void {
     this.playTime += dt;
-    if (this.hitstop > 0) {
-      this.hitstop -= dt;
-      return;
-    }
+    if (this.hitstop > 0) { this.hitstop -= dt; return; }
     this.bannerT = Math.max(0, this.bannerT - dt);
     if (this.bannerT <= 0) this.banner = '';
     this.skillCd = Math.max(0, this.skillCd - dt);
@@ -392,8 +359,7 @@ export class Game {
     if (this.comboT <= 0) this.combo = 0;
     this.iframe = Math.max(0, this.iframe - dt);
     this.stamDelay = Math.max(0, this.stamDelay - dt);
-    if (this.stamDelay <= 0) this.stamina = Math.min(100, this.stamina + 22 * dt);
-
+    if (this.stamDelay <= 0) this.stamina = Math.min(this.stats.maxStam, this.stamina + 22 * dt);
     const look = this.input.intents;
     if (!this.lockId) {
       this.cam.yaw -= look.lookDX * 0.005;
@@ -401,24 +367,21 @@ export class Game {
     }
     if (look.lock) this.toggleLock();
     if (look.interact) this.tryInteract();
-
-    const nextRegion = regionAt(this.pz);
-    if (nextRegion !== this.region) {
-      this.region = nextRegion;
-      this.banner = nextRegion === 'lake' ? '冰湖' : '雪原营地';
+    const next = regionAt(this.px, this.pz);
+    if (next !== this.region) {
+      this.region = next;
+      this.banner = REGION_NAME[next];
       this.bannerT = 2.2;
-      this.audio.setMode(nextRegion === 'lake' ? 'combat' : 'explore');
+      this.audio.setMode(next === 'camp' ? 'explore' : 'combat');
+      if (next === 'forest' && this.quest === 4) this.advanceQuest(4);
     }
-
     this.updateAction(dt);
     this.updatePlayerMove(dt);
     this.updateFoes(dt);
     this.updateBolts(dt);
-
-    if (this.hp <= 0) {
-      this.mode = 'dead';
-      this.ui.setMode('dead');
-    }
+    this.collectNearby();
+    this.checkQuest();
+    if (this.hp <= 0) { this.mode = 'dead'; this.ui.setMode('dead'); }
   }
 
   private updatePlayerMove(dt: number): void {
@@ -430,19 +393,18 @@ export class Game {
     const cos = Math.cos(this.cam.yaw);
     const wx = ix * cos + iz * sin;
     const wz = -ix * sin + iz * cos;
-    const speed = this.action.startsWith('atk') ? 2.2 : 6.1;
+    const speed = this.action.startsWith('atk') ? this.stats.speed * 0.4 : this.stats.speed;
     this.px += wx * speed * dt;
     this.pz += wz * speed * dt;
     const resolved = collide(this.px, this.pz, 0.42, this.world.obstacles);
-    this.px = resolved.x;
-    this.pz = resolved.z;
+    this.px = resolved.x; this.pz = resolved.z;
     if (!this.lockId) this.pyaw = Math.atan2(wx, wz);
   }
 
   private updateAction(dt: number): void {
     const i = this.input.intents;
     if (this.action === 'idle' || this.action === 'move') {
-      if (i.dodge && this.stamina >= 20) this.beginDodge();
+      if (i.dodge && this.stamina >= this.stats.dodgeCost) this.beginDodge();
       else if (i.ult && this.lunar >= 100) this.beginUlt();
       else if (i.skill && this.skillCd <= 0 && this.stamina >= 24) this.beginSkill();
       else if (i.heavy) this.beginAttack('heavy');
@@ -450,52 +412,39 @@ export class Game {
     } else if (this.action.startsWith('atk') && this.actionT > 0.18 && (i.light || i.lightHeld) && this.combo < 3 && this.action !== 'atk-heavy') {
       this.beginAttack('light');
     }
-
     if (this.action === 'idle') return;
     this.actionT += dt;
-
     if (this.action === 'dodge') {
-      const dirx = Math.sin(this.pyaw);
-      const dirz = Math.cos(this.pyaw);
-      this.px += dirx * 11 * dt;
-      this.pz += dirz * 11 * dt;
+      this.px += Math.sin(this.pyaw) * 11 * dt;
+      this.pz += Math.cos(this.pyaw) * 11 * dt;
       const r = collide(this.px, this.pz, 0.42, this.world.obstacles);
-      this.px = r.x;
-      this.pz = r.z;
+      this.px = r.x; this.pz = r.z;
       this.afterT += dt;
-      if (this.afterT > 0.05) {
-        this.vfx.afterimage(this.heroine.root);
-        this.afterT = 0;
-      }
+      if (this.afterT > 0.05) { this.vfx.afterimage(this.heroine.root); this.afterT = 0; }
       if (this.actionT >= 0.38) this.action = 'idle';
     } else if (this.action === 'atk-light' || this.action === 'atk-heavy') {
       const heavy = this.action === 'atk-heavy';
       const hitAt = heavy ? 0.28 : 0.12;
-      const end = heavy ? 0.72 : 0.42;
       if (this.actionT >= hitAt && this.actionT - dt < hitAt) this.resolvePlayerHit(heavy);
-      if (this.actionT >= end) this.action = 'idle';
+      if (this.actionT >= (heavy ? 0.72 : 0.42)) this.action = 'idle';
     } else if (this.action === 'skill') {
       if (this.actionT >= 0.18 && Math.floor(this.actionT * 8) !== Math.floor((this.actionT - dt) * 8)) {
-        this.resolveAoe(2.8, 11, false);
+        this.resolveAoe(this.stats.cycloneR, (10 + this.stats.atk * 0.4) * this.stats.skillMul, false);
         this.vfx.burst(this.px, 1, this.pz, 0xdce8ff, 6);
       }
       this.pyaw += dt * 10;
       if (this.actionT >= 0.85) this.action = 'idle';
     } else if (this.action === 'ult') {
       if (this.actionT >= 0.35 && this.actionT - dt < 0.35) {
-        this.resolveAoe(7.5, 78, true);
+        this.resolveAoe(7.5, (70 + this.stats.atk) * this.stats.skillMul, true);
         this.vfx.burst(this.px, 1.4, this.pz, 0xb9ccff, 18);
         this.cam.addTrauma(0.55);
         this.audio.ult();
       }
       if (this.actionT >= 1.05) this.action = 'idle';
     }
-
     const moving = Math.hypot(i.moveX, i.moveZ) > 0.08;
-    const atk = this.action.startsWith('atk') ? clamp(this.actionT / 0.3, 0, 1) : 0;
-    const dodge = this.action === 'dodge' ? this.actionT / 0.38 : 0;
-    const flare = this.action === 'dodge' || this.action === 'skill' || this.action === 'ult' ? 1 : 0.15;
-    animateHeroine(this.heroine, this.time, moving, atk, dodge, flare);
+    animateHeroine(this.heroine, this.time, moving, this.action.startsWith('atk') ? clamp(this.actionT / 0.3, 0, 1) : 0, this.action === 'dodge' ? this.actionT / 0.38 : 0, this.action === 'dodge' || this.action === 'skill' || this.action === 'ult' ? 1 : 0.15);
     if (this.lockId) {
       const t = this.lockTarget();
       if (t) this.pyaw = Math.atan2(t.x - this.px, t.z - this.pz);
@@ -513,60 +462,47 @@ export class Game {
     }
     this.actionT = 0;
     this.audio.swing();
-    const reach = kind === 'heavy' ? 1.3 : 1.0;
-    this.vfx.slash(this.px + Math.sin(this.pyaw) * reach, 1.05, this.pz + Math.cos(this.pyaw) * reach, this.pyaw, kind === 'heavy');
+    this.vfx.slash(this.px + Math.sin(this.pyaw), 1.05, this.pz + Math.cos(this.pyaw), this.pyaw, kind === 'heavy');
   }
 
   private beginDodge(): void {
-    this.action = 'dodge';
-    this.actionT = 0;
-    this.iframe = 0.26;
-    this.stamina -= 20;
+    this.action = 'dodge'; this.actionT = 0;
+    this.iframe = this.stats.iframe;
+    this.stamina -= this.stats.dodgeCost;
     this.stamDelay = 0.35;
     this.audio.dodge();
-    const ix = this.input.intents.moveX;
-    const iz = this.input.intents.moveZ;
-    if (Math.hypot(ix, iz) > 0.1) {
-      const sin = Math.sin(this.cam.yaw);
-      const cos = Math.cos(this.cam.yaw);
-      this.pyaw = Math.atan2(ix * cos + iz * sin, -ix * sin + iz * cos);
-    }
   }
 
   private beginSkill(): void {
-    this.action = 'skill';
-    this.actionT = 0;
-    this.skillCd = 6;
-    this.stamina -= 24;
-    this.stamDelay = 0.4;
+    this.action = 'skill'; this.actionT = 0;
+    this.skillCd = this.stats.cycloneCd;
+    this.stamina -= 24; this.stamDelay = 0.4;
     this.audio.skill();
   }
 
-  private beginUlt(): void {
-    this.action = 'ult';
-    this.actionT = 0;
-    this.lunar = 0;
-  }
+  private beginUlt(): void { this.action = 'ult'; this.actionT = 0; this.lunar = 0; }
 
   private resolvePlayerHit(heavy: boolean): void {
-    const dmg = heavy ? 30 : 11 + this.combo * 3;
+    const comboMul = 1 + (this.skills.combo ?? 0) * 0.08;
+    let dmg = heavy ? (26 + this.stats.atk) * this.stats.heavyMul : (10 + this.combo * 3 + this.stats.atk * 0.6) * comboMul;
+    const crit = Math.random() < this.stats.crit;
+    if (crit) dmg *= this.stats.critDmg;
     const range = heavy ? 2.6 : 2.15;
     let hit = false;
     for (const f of this.foes) {
       if (!f.alive) continue;
-      const dx = f.x - this.px;
-      const dz = f.z - this.pz;
+      const dx = f.x - this.px, dz = f.z - this.pz;
       const dist = Math.hypot(dx, dz);
       if (dist > range + f.radius) continue;
-      const ang = Math.abs(wrapAngle(Math.atan2(dx, dz) - this.pyaw));
-      if (ang > (heavy ? 0.9 : 1.15)) continue;
-      this.hurtFoe(f, dmg, heavy);
+      if (Math.abs(wrapAngle(Math.atan2(dx, dz) - this.pyaw)) > (heavy ? 0.9 : 1.15)) continue;
+      this.hurtFoe(f, dmg, heavy || crit);
       hit = true;
     }
     if (hit) {
       this.hitstop = heavy ? 0.08 : 0.045;
       this.cam.addTrauma(heavy ? 0.32 : 0.16);
       this.audio.hit();
+      if (this.stats.lifesteal > 0) this.hp = Math.min(this.stats.maxHp, this.hp + dmg * this.stats.lifesteal);
     }
   }
 
@@ -578,220 +514,290 @@ export class Game {
   }
 
   private hurtFoe(f: Foe, dmg: number, heavy: boolean): void {
+    if (f.kind === 'shield' && !heavy) {
+      const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
+      if (facing < 0.9) dmg *= 0.25;
+    }
     f.hp -= dmg;
-    this.lunar = Math.min(100, this.lunar + (heavy ? 14 : 8));
+    this.lunar = Math.min(100, this.lunar + (heavy ? 14 : 8) * this.stats.charge);
     this.vfx.burst(f.x, 1.1, f.z, 0xe8f0ff, heavy ? 12 : 7);
     this.dmg.spawn(f.x, 1.8, f.z, String(Math.round(dmg)), heavy);
-    if (f.kind !== 'boss') {
-      f.state = 'stagger';
-      f.stateT = 0;
-    }
+    if (!isBoss(f.kind)) { f.state = 'stagger'; f.stateT = 0; }
     if (f.hp <= 0) this.killFoe(f);
   }
 
   private killFoe(f: Foe): void {
-    f.alive = false;
-    f.hp = 0;
-    f.root.visible = false;
+    f.alive = false; f.hp = 0; f.root.visible = false;
     this.clearTelegraph(f);
     if (this.lockId === f.id) this.lockId = null;
-    if (f.kind === 'boss') {
-      setLighthouse(this.world, 'lake', true);
-      this.banner = '冰湖灯塔重燃';
-      this.bannerT = 2.8;
-      this.audio.chime();
-      this.persist();
-      this.audio.setMode('explore');
+    this.gainXp(f.xp);
+    this.gold += f.gold;
+    if (f.region === 'forest' && !isBoss(f.kind)) this.forestKills++;
+    if (Math.random() < (isBoss(f.kind) ? 1 : 0.35)) this.spawnDrop(f.x, f.z, rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, isBoss(f.kind) ? 0.3 : 0));
+    if (Math.random() < 0.25) this.shards += 1;
+    if (f.kind === 'boss1') this.lightTower(2, '冰湖灯塔重燃');
+    if (f.kind === 'boss2') this.lightTower(3, '林间灯塔重燃');
+    if (f.kind === 'boss3') this.lightTower(5, '终焉灯塔重燃');
+    if (f.kind === 'gargoyle' && !this.foes.some((x) => x.kind === 'gargoyle' && x.alive)) this.lightTower(4, '神殿灯塔重燃');
+  }
+
+  private lightTower(id: number, text: string): void {
+    setLighthouseLit(this.world, id, true);
+    this.banner = text; this.bannerT = 2.8;
+    this.audio.chime();
+    this.persist();
+  }
+
+  private gainXp(n: number): void {
+    this.xp += n;
+    while (this.xp >= xpForLevel(this.level)) {
+      this.xp -= xpForLevel(this.level);
+      this.level++;
+      this.skillPoints++;
+      this.refreshStats();
+      this.hp = this.stats.maxHp;
+      this.banner = `升至 ${this.level} 级`;
+      this.bannerT = 2;
+      this.audio.level();
+      this.vfx.burst(this.px, 1.4, this.pz, 0xffe08a, 14);
     }
   }
 
   private updateFoes(dt: number): void {
-    const boss = this.foes.find((f) => f.kind === 'boss');
-    if (boss?.alive && this.pz > 78 && !this.bossArmed) {
-      this.bossArmed = true;
-      this.audio.setMode('boss');
-      this.banner = '冰冠守卫·霜穹';
-      this.bannerT = 2.2;
-    }
     for (const f of this.foes) {
       if (!f.alive) continue;
       f.cooldown = Math.max(0, f.cooldown - dt);
       f.stateT += dt;
-      const dx = this.px - f.x;
-      const dz = this.pz - f.z;
-      const dist = Math.hypot(dx, dz);
-      const aggro = f.kind === 'boss' ? this.bossArmed : this.region === 'lake' && dist < 18;
-      if (!aggro && f.state === 'idle') continue;
+      const dx = this.px - f.x, dz = this.pz - f.z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      const home = regionAt(f.x, f.z);
+      if (this.region !== home && !isBoss(f.kind) && f.kind !== 'wisp') continue;
+      if (dist > 22 && !isBoss(f.kind)) continue;
       f.yaw = Math.atan2(dx, dz);
-
+      if (f.kind === 'owl') f.root.position.y = 0.4 + Math.sin(this.time * 3 + f.x) * 0.2;
       if (f.state === 'stagger') {
-        if (f.stateT > 0.35) {
-          f.state = 'idle';
-          f.stateT = 0;
-        }
+        if (f.stateT > 0.35) { f.state = 'idle'; f.stateT = 0; }
         continue;
       }
-
-      if (f.kind === 'wolf') this.tickWolf(f, dist, dx, dz, dt);
-      else if (f.kind === 'sentinel') this.tickSentinel(f, dist, dx, dz, dt);
-      else this.tickBoss(f, dist, dx, dz, dt);
+      if (f.kind === 'wolf' || f.kind === 'wisp') this.tickMelee(f, dist, dx, dz, dt, f.kind === 'wisp' ? 5.2 : 4.4, 12);
+      else if (f.kind === 'bear') this.tickCharge(f, dist, dx, dz, dt);
+      else if (f.kind === 'sentinel' || f.kind === 'owl') this.tickRanged(f, dist, dx, dz, dt);
+      else if (f.kind === 'summoner') this.tickSummoner(f, dist, dx, dz, dt);
+      else if (f.kind === 'shield') this.tickMelee(f, dist, dx, dz, dt, 2.6, 16);
+      else if (f.kind === 'assassin') this.tickAssassin(f, dist, dt);
+      else if (f.kind === 'gargoyle') this.tickSlam(f, dist, dt);
+      else if (f.kind === 'boss1') this.tickBoss1(f, dist, dx, dz, dt);
+      else if (f.kind === 'boss2') this.tickBoss2(f, dist, dx, dz, dt);
+      else if (f.kind === 'boss3') this.tickBoss3(f, dist, dx, dz, dt);
+      if (f.kind !== 'owl') {
+        const r = collide(f.x, f.z, f.radius, this.world.obstacles);
+        f.x = r.x; f.z = r.z;
+      }
     }
   }
 
-  private tickWolf(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+  private tickMelee(f: Foe, dist: number, dx: number, dz: number, dt: number, speed: number, dmg: number): void {
     if (f.state === 'idle') {
-      if (dist > 1.7) {
-        f.x += (dx / dist) * 4.4 * dt;
-        f.z += (dz / dist) * 4.4 * dt;
-      } else if (f.cooldown <= 0) {
-        f.state = 'windup';
-        f.stateT = 0;
-        f.hitOnce = false;
-        this.showTelegraph(f, 'line');
-        this.audio.warn();
-      }
+      if (dist > 1.7) { f.x += (dx / dist) * speed * dt; f.z += (dz / dist) * speed * dt; }
+      else if (f.cooldown <= 0) { f.state = 'windup'; f.stateT = 0; f.hitOnce = false; this.showTelegraph(f, 'line'); }
     } else if (f.state === 'windup') {
-      this.placeTelegraph(f, 2.4);
-      if (f.stateT > 0.48) {
-        f.state = 'lunge';
-        f.stateT = 0;
-        this.clearTelegraph(f);
-      }
+      this.placeTelegraph(f, 2.2);
+      if (f.stateT > 0.42) { f.state = 'lunge'; f.stateT = 0; this.clearTelegraph(f); }
     } else if (f.state === 'lunge') {
-      f.x += Math.sin(f.yaw) * 9 * dt;
-      f.z += Math.cos(f.yaw) * 9 * dt;
-      if (!f.hitOnce && dist < 1.5) {
-        this.hurtPlayer(12);
-        f.hitOnce = true;
-      }
-      if (f.stateT > 0.28) {
-        f.state = 'recover';
-        f.stateT = 0;
-        f.cooldown = 1.1;
-      }
-    } else if (f.state === 'recover' && f.stateT > 0.45) {
-      f.state = 'idle';
-      f.stateT = 0;
-    }
-    const r = collide(f.x, f.z, f.radius, this.world.obstacles);
-    f.x = r.x;
-    f.z = r.z;
+      f.x += Math.sin(f.yaw) * 8 * dt; f.z += Math.cos(f.yaw) * 8 * dt;
+      if (!f.hitOnce && dist < 1.6) { this.hurtPlayer(dmg); f.hitOnce = true; }
+      if (f.stateT > 0.26) { f.state = 'recover'; f.stateT = 0; f.cooldown = 1.05; }
+    } else if (f.state === 'recover' && f.stateT > 0.4) { f.state = 'idle'; f.stateT = 0; }
   }
 
-  private tickSentinel(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+  private tickCharge(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
     if (f.state === 'idle') {
-      if (dist < 7) {
-        f.x -= (dx / dist) * 2.6 * dt;
-        f.z -= (dz / dist) * 2.6 * dt;
-      } else if (dist > 12) {
-        f.x += (dx / dist) * 2.2 * dt;
-        f.z += (dz / dist) * 2.2 * dt;
-      } else if (f.cooldown <= 0) {
-        f.state = 'windup';
-        f.stateT = 0;
-        this.showTelegraph(f, 'circle');
-        this.audio.warn();
-      }
+      if (dist > 8) { f.x += (dx / dist) * 2.4 * dt; f.z += (dz / dist) * 2.4 * dt; }
+      else if (f.cooldown <= 0) { f.state = 'windup'; f.stateT = 0; f.hitOnce = false; this.showTelegraph(f, 'line'); this.audio.warn(); }
+    } else if (f.state === 'windup') {
+      this.placeTelegraph(f, 6);
+      if (f.stateT > 0.85) { f.state = 'lunge'; f.stateT = 0; this.clearTelegraph(f); }
+    } else if (f.state === 'lunge') {
+      f.x += Math.sin(f.yaw) * 12 * dt; f.z += Math.cos(f.yaw) * 12 * dt;
+      if (!f.hitOnce && dist < 1.8) { this.hurtPlayer(24); f.hitOnce = true; }
+      if (f.stateT > 0.55) { f.state = 'recover'; f.stateT = 0; f.cooldown = 1.8; }
+    } else if (f.state === 'recover' && f.stateT > 0.7) { f.state = 'idle'; }
+  }
+
+  private tickRanged(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+    if (f.state === 'idle') {
+      if (dist < 7) { f.x -= (dx / dist) * 2.4 * dt; f.z -= (dz / dist) * 2.4 * dt; }
+      else if (dist > 13) { f.x += (dx / dist) * 2.2 * dt; f.z += (dz / dist) * 2.2 * dt; }
+      else if (f.cooldown <= 0) { f.state = 'windup'; f.stateT = 0; this.showTelegraph(f, 'circle'); }
     } else if (f.state === 'windup') {
       if (f.telegraph) f.telegraph.position.set(this.px, 0.06, this.pz);
-      if (f.stateT > 0.7) {
-        this.spawnBolt(f.x, f.z, this.px, this.pz, 14);
-        this.clearTelegraph(f);
-        f.state = 'recover';
-        f.stateT = 0;
-        f.cooldown = 1.8;
+      if (f.stateT > 0.65) {
+        this.spawnBolt(f.x, f.z, this.px, this.pz, f.kind === 'owl' ? 12 : 14);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.7;
       }
-    } else if (f.state === 'recover' && f.stateT > 0.4) {
-      f.state = 'idle';
+    } else if (f.state === 'recover' && f.stateT > 0.35) f.state = 'idle';
+  }
+
+  private tickSummoner(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+    this.tickRanged(f, dist, dx, dz, dt);
+    if (f.state === 'idle' && f.cooldown <= 0.05 && this.foes.filter((x) => x.kind === 'wisp' && x.alive).length < 4) {
+      const w = createWisp(`wisp-${++this.wispSeq}`, f.x + 1.2, f.z + 1.2, f.region);
+      this.scene.add(w.root);
+      this.foes.push(w);
     }
   }
 
-  private tickBoss(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
-    if (f.hp < f.maxHp * 0.5 && f.phase === 1) {
-      f.phase = 2;
-      this.banner = '霜穹进入狂暴';
-      this.bannerT = 2;
+  private tickAssassin(f: Foe, dist: number, dt: number): void {
+    if (f.state === 'idle' && f.cooldown <= 0) {
+      f.state = 'windup'; f.stateT = 0; this.showTelegraph(f, 'circle');
+    } else if (f.state === 'windup' && f.stateT > 0.4) {
+      f.x = this.px - Math.sin(this.pyaw) * 1.4;
+      f.z = this.pz - Math.cos(this.pyaw) * 1.4;
+      this.clearTelegraph(f);
+      this.hurtPlayer(16);
+      f.state = 'recover'; f.stateT = 0; f.cooldown = 2.2;
+    } else if (f.state === 'recover' && f.stateT > 0.4) f.state = 'idle';
+    else if (f.state === 'idle' && dist > 2) {
+      f.x += Math.sin(f.yaw) * 5.5 * dt;
+      f.z += Math.cos(f.yaw) * 5.5 * dt;
     }
+  }
+
+  private tickSlam(f: Foe, dist: number, dt: number): void {
+    if (f.state === 'idle') {
+      if (dist > 2.4) { f.x += Math.sin(f.yaw) * 2.1 * dt; f.z += Math.cos(f.yaw) * 2.1 * dt; }
+      else if (f.cooldown <= 0) { f.state = 'windup'; f.stateT = 0; this.showTelegraph(f, 'ring'); this.audio.warn(); }
+    } else if (f.state === 'windup') {
+      if (f.telegraph) f.telegraph.position.set(f.x, 0.06, f.z);
+      if (f.stateT > 0.9) {
+        if (dist < 4.2) this.hurtPlayer(22);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 2;
+      }
+    } else if (f.state === 'recover' && f.stateT > 0.5) f.state = 'idle';
+  }
+
+  private tickBoss1(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+    if (f.hp < f.maxHp * 0.5 && f.phase === 1) { f.phase = 2; this.banner = '霜穹进入狂暴'; this.bannerT = 2; }
     const haste = f.phase === 2 ? 0.7 : 1;
     if (f.state === 'idle') {
-      if (dist > 3.2) {
-        f.x += (dx / dist) * (f.phase === 2 ? 3.4 : 2.4) * dt;
-        f.z += (dz / dist) * (f.phase === 2 ? 3.4 : 2.4) * dt;
-      } else if (f.cooldown <= 0) {
-        const roll = Math.random();
-        f.hitOnce = false;
-        f.stateT = 0;
-        if (f.phase === 2 && roll > 0.62) {
-          f.state = 'pillars';
-          this.audio.warn();
-        } else if (roll > 0.45) {
-          f.state = 'shock';
-          this.showTelegraph(f, 'ring');
-          this.audio.warn();
-        } else {
-          f.state = 'cleave';
-          this.showTelegraph(f, 'line');
-          this.audio.warn();
-        }
+      if (dist > 3.2) { f.x += (dx / dist) * 2.6 * dt; f.z += (dz / dist) * 2.6 * dt; }
+      else if (f.cooldown <= 0) {
+        f.hitOnce = false; f.stateT = 0;
+        if (f.phase === 2 && Math.random() > 0.55) f.state = 'pillars';
+        else if (Math.random() > 0.45) { f.state = 'shock'; this.showTelegraph(f, 'ring'); }
+        else { f.state = 'cleave'; this.showTelegraph(f, 'line'); }
+        this.audio.warn();
       }
     } else if (f.state === 'cleave') {
       this.placeTelegraph(f, 3.6);
       if (f.stateT > 0.95 * haste) {
-        if (!f.hitOnce && dist < 4.2 && Math.abs(wrapAngle(Math.atan2(dx, dz) - f.yaw)) < 0.55) this.hurtPlayer(22);
-        f.hitOnce = true;
-        this.clearTelegraph(f);
-        f.state = 'recover';
-        f.stateT = 0;
-        f.cooldown = 1.3 * haste;
+        if (dist < 4.2 && Math.abs(wrapAngle(Math.atan2(dx, dz) - f.yaw)) < 0.55) this.hurtPlayer(22);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.3 * haste;
       }
     } else if (f.state === 'shock') {
-      if (f.telegraph) {
-        f.telegraph.position.set(f.x, 0.06, f.z);
-        const s = 0.6 + f.stateT * 2.4;
-        f.telegraph.scale.setScalar(s);
-      }
+      if (f.telegraph) { f.telegraph.position.set(f.x, 0.06, f.z); f.telegraph.scale.setScalar(0.6 + f.stateT * 2.4); }
       if (f.stateT > 1.05 * haste) {
         if (dist < 5.4) this.hurtPlayer(18);
-        this.clearTelegraph(f);
-        f.state = 'recover';
-        f.stateT = 0;
-        f.cooldown = 1.5 * haste;
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.5 * haste;
       }
     } else if (f.state === 'pillars') {
-      if (f.stateT < dt * 2) {
-        for (let i = 0; i < 5; i++) {
-          const a = (i / 5) * Math.PI * 2 + this.time;
-          const tx = this.px + Math.cos(a) * (1.5 + (i % 3));
-          const tz = this.pz + Math.sin(a) * (1.5 + (i % 3));
-          const mark = makeTelegraph('circle', 0xffb0b0);
-          mark.position.set(tx, 0.06, tz);
-          this.scene.add(mark);
-          window.setTimeout(() => {
-            this.scene.remove(mark);
-            if (dist2(this.px, this.pz, tx, tz) < 2.4) this.hurtPlayer(16);
-            this.vfx.burst(tx, 0.6, tz, 0xb9e0ff, 8);
-          }, 1000);
-        }
+      if (f.stateT < dt * 2) this.delayedHazards(5, 16);
+      if (f.stateT > 1.3) { f.state = 'recover'; f.stateT = 0; f.cooldown = 1.6 * haste; }
+    } else if (f.state === 'recover' && f.stateT > 0.55 * haste) f.state = 'idle';
+  }
+
+  private tickBoss2(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+    if (f.hp < f.maxHp * 0.5 && f.phase === 1) { f.phase = 2; this.banner = '幽翎展开影涡'; this.bannerT = 2; }
+    if (f.state === 'idle') {
+      if (dist > 4) { f.x += (dx / dist) * 3 * dt; f.z += (dz / dist) * 3 * dt; }
+      else if (f.cooldown <= 0) {
+        f.stateT = 0; f.hitOnce = false;
+        const r = Math.random();
+        if (f.phase === 2 && r > 0.66) { f.state = 'vortex'; this.showTelegraph(f, 'ring'); }
+        else if (r > 0.4) { f.state = 'volley'; this.showTelegraph(f, 'circle'); }
+        else { f.state = 'blink'; this.showTelegraph(f, 'line'); }
+        this.audio.warn();
       }
-      if (f.stateT > 1.3) {
-        f.state = 'recover';
+    } else if (f.state === 'volley' && f.stateT > 0.7) {
+      for (let i = -2; i <= 2; i++) this.spawnBolt(f.x, f.z, this.px + i * 1.2, this.pz + i * 0.4, 13);
+      this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.6;
+    } else if (f.state === 'blink' && f.stateT > 0.55) {
+      f.x = this.px + 1.5; f.z = this.pz;
+      if (dist < 3) this.hurtPlayer(20);
+      this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.4;
+    } else if (f.state === 'vortex') {
+      if (f.telegraph) f.telegraph.position.set(this.px, 0.06, this.pz);
+      if (f.stateT > 1.1) {
+        if (dist < 4.5) this.hurtPlayer(18);
+        this.spawnWispNear(f);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.8;
+      }
+    } else if (f.state === 'recover' && f.stateT > 0.45) f.state = 'idle';
+  }
+
+  private tickBoss3(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
+    if (f.hp < f.maxHp * 0.66 && f.phase === 1) { f.phase = 2; this.banner = '暗月升起轨道光刃'; this.bannerT = 2; }
+    if (f.hp < f.maxHp * 0.33 && f.phase === 2) { f.phase = 3; this.banner = '仲裁者进入狂暴'; this.bannerT = 2; }
+    const haste = f.phase === 3 ? 0.62 : f.phase === 2 ? 0.8 : 1;
+    if (f.state === 'idle') {
+      if (dist > 4.5) { f.x += (dx / dist) * 2.4 * dt; f.z += (dz / dist) * 2.4 * dt; }
+      else if (f.cooldown <= 0) {
         f.stateT = 0;
-        f.cooldown = 1.6 * haste;
+        const r = Math.random();
+        if (f.phase >= 2 && r > 0.7) { f.state = 'laser'; this.showTelegraph(f, 'line'); }
+        else if (r > 0.45) { f.state = 'rings'; this.showTelegraph(f, 'ring'); }
+        else { f.state = 'scythe'; this.showTelegraph(f, 'line'); }
+        this.audio.warn();
       }
-    } else if (f.state === 'recover' && f.stateT > 0.55 * haste) {
-      f.state = 'idle';
-      f.stateT = 0;
+    } else if (f.state === 'scythe') {
+      this.placeTelegraph(f, 5);
+      if (f.stateT > 0.8 * haste) {
+        if (dist < 5.5) this.hurtPlayer(f.phase === 3 ? 26 : 20);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.2 * haste;
+      }
+    } else if (f.state === 'rings') {
+      if (f.telegraph) { f.telegraph.position.set(f.x, 0.06, f.z); f.telegraph.scale.setScalar(0.5 + f.stateT * 2); }
+      if (f.stateT > 1.0 * haste) {
+        if (dist < 6) this.hurtPlayer(18);
+        this.spawnWispNear(f);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.5 * haste;
+      }
+    } else if (f.state === 'laser') {
+      this.placeTelegraph(f, 8);
+      f.yaw += dt * 1.4;
+      if (f.stateT > 1.3 * haste) {
+        if (dist < 8 && Math.abs(wrapAngle(Math.atan2(dx, dz) - f.yaw)) < 0.35) this.hurtPlayer(16);
+        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.3 * haste;
+      }
+    } else if (f.state === 'recover' && f.stateT > 0.4 * haste) f.state = 'idle';
+  }
+
+  private delayedHazards(n: number, dmg: number): void {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + this.time;
+      const tx = this.px + Math.cos(a) * (1.5 + (i % 3));
+      const tz = this.pz + Math.sin(a) * (1.5 + (i % 3));
+      const mark = makeTelegraph('circle', 0xffb0b0);
+      mark.position.set(tx, 0.06, tz);
+      this.scene.add(mark);
+      window.setTimeout(() => {
+        this.scene.remove(mark);
+        if (dist2(this.px, this.pz, tx, tz) < 2.4 * 2.4) this.hurtPlayer(dmg);
+        this.vfx.burst(tx, 0.6, tz, 0xb9e0ff, 8);
+      }, 1000);
     }
   }
 
+  private spawnWispNear(f: Foe): void {
+    if (this.foes.filter((x) => x.kind === 'wisp' && x.alive).length >= 5) return;
+    const w = createWisp(`wisp-${++this.wispSeq}`, f.x + 1.5, f.z - 1.2, f.region);
+    this.scene.add(w.root);
+    this.foes.push(w);
+  }
+
   private spawnBolt(x: number, z: number, tx: number, tz: number, dmg: number): void {
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.16, 8, 6),
-      new THREE.MeshStandardMaterial({ color: 0xc8ecff, emissive: 0x7ec8ff, emissiveIntensity: 1.4 }),
-    );
-    const dx = tx - x;
-    const dz = tz - z;
-    const l = Math.hypot(dx, dz) || 1;
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshStandardMaterial({ color: 0xc8ecff, emissive: 0x7ec8ff, emissiveIntensity: 1.4 }));
+    const dx = tx - x, dz = tz - z, l = Math.hypot(dx, dz) || 1;
     mesh.position.set(x, 1.3, z);
     this.scene.add(mesh);
     this.bolts.push({ mesh, x, z, vx: (dx / l) * 11, vz: (dz / l) * 11, life: 2.2, dmg });
@@ -800,19 +806,56 @@ export class Game {
   private updateBolts(dt: number): void {
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
-      b.life -= dt;
-      b.x += b.vx * dt;
-      b.z += b.vz * dt;
+      b.life -= dt; b.x += b.vx * dt; b.z += b.vz * dt;
       b.mesh.position.set(b.x, 1.3, b.z);
-      if (dist2(b.x, b.z, this.px, this.pz) < 0.55) {
-        this.hurtPlayer(b.dmg);
-        b.life = 0;
-      }
-      if (b.life <= 0) {
-        this.scene.remove(b.mesh);
-        this.bolts.splice(i, 1);
+      if (dist2(b.x, b.z, this.px, this.pz) < 0.55 * 0.55) { this.hurtPlayer(b.dmg); b.life = 0; }
+      if (b.life <= 0) { this.scene.remove(b.mesh); this.bolts.splice(i, 1); }
+    }
+  }
+
+  private spawnDrop(x: number, z: number, item: Item): void {
+    const mesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.22, 0), new THREE.MeshStandardMaterial({ color: 0xffe08a, emissive: 0xffc14a, emissiveIntensity: 1.2 }));
+    mesh.position.set(x, 0.5, z);
+    this.scene.add(mesh);
+    this.drops.push({ mesh, x, z, item, gold: 0, potion: false });
+  }
+
+  private collectNearby(): void {
+    for (let i = this.drops.length - 1; i >= 0; i--) {
+      const d = this.drops[i];
+      d.mesh.rotation.y += 0.04;
+      if (dist2(this.px, this.pz, d.x, d.z) < 1.6 * 1.6) {
+        if (d.item) this.bag.push(d.item);
+        this.gold += d.gold;
+        if (d.potion) this.potions++;
+        this.scene.remove(d.mesh);
+        this.drops.splice(i, 1);
+        this.audio.pickup();
       }
     }
+    for (const f of this.world.feathers) {
+      f.mesh.rotation.y += 0.03;
+      if (!f.taken && dist2(this.px, this.pz, f.x, f.z) < 1.8 * 1.8) this.takeFeather(f.id);
+    }
+  }
+
+  private takeFeather(id: number): void {
+    if (this.feathers.includes(id)) return;
+    this.feathers.push(id);
+    const ref = this.world.feathers.find((f) => f.id === id);
+    if (ref) { ref.taken = true; ref.mesh.visible = false; }
+    const info = FEATHERS.find((f) => f.id === id);
+    this.banner = info ? `获得月羽·${info.name}` : '获得月羽';
+    this.bannerT = 2;
+    this.audio.pickup();
+    const n = this.feathers.length;
+    if ([5, 10, 15, 20, 25, 30].includes(n)) {
+      this.gold += n * 4;
+      this.potions += 1;
+      if (n === 10 || n === 20 || n === 30) this.skillPoints += 1;
+      this.banner = `月羽收集 ${n}/30，获得里程奖励`;
+    }
+    this.persist();
   }
 
   private hurtPlayer(amount: number): void {
@@ -822,48 +865,176 @@ export class Game {
     this.audio.hurt();
     this.cam.addTrauma(0.28);
     this.dmg.spawn(this.px, 1.9, this.pz, `-${amount}`);
-    this.vfx.burst(this.px, 1.1, this.pz, 0xffb0b0, 8);
   }
 
   private tryInteract(): void {
-    if (dist2(this.px, this.pz, ELDER.x, ELDER.z) < 6) {
+    for (const npc of NPCS) {
+      if (dist2(this.px, this.pz, npc.x, npc.z) < 36) {
+        this.talk(npc.id);
+        return;
+      }
+    }
+    for (const lh of this.world.lights) {
+      if (dist2(this.px, this.pz, lh.x, lh.z) < 64) {
+        if (lh.id === 1 && this.quest <= 2) {
+          setLighthouseLit(this.world, 1, true);
+          this.advanceQuest(2);
+        }
+        this.ui.renderTravel(LIGHTHOUSES.map((l) => ({ id: l.id, name: l.name, lit: this.world.lights.find((x) => x.id === l.id)?.lit ?? false })));
+        this.mode = 'travel';
+        this.ui.setMode('travel');
+        this.persist();
+        return;
+      }
+    }
+    if (dist2(this.px, this.pz, 112, 188) < 64) {
       this.mode = 'dialogue';
-      this.ui.setDialogue(
-        '营地长者',
-        this.world.lakeLit
-          ? '冰湖的灯塔已经重新亮起。雪原深处还有更多月羽在等你，先在营地歇一歇吧。'
-          : '月蚀吞掉了群岛的灯火。穿过冰湖，击败霜穹，就能让第二座月光灯塔重新照亮归途。营地是安全的，受伤了就回来。',
-      );
+      this.ui.setDialogue('封印之门', '门后的霜雾仍在回旋。更深的随机神殿尚未开启，先记下这座门的位置。');
       this.ui.setMode('dialogue');
-      return;
-    }
-    if (dist2(this.px, this.pz, 8.5, -6.5) < 8 && !this.world.campLit) {
-      setLighthouse(this.world, 'camp', true);
-      this.audio.chime();
-      this.persist();
-    }
-    if (dist2(this.px, this.pz, 8.5, -6.5) < 8) {
-      this.persist();
-      this.banner = '营地灯塔已记录旅程';
-      this.bannerT = 1.8;
-      this.audio.chime();
     }
   }
 
-  private toggleLock(): void {
-    if (this.lockId) {
-      this.lockId = null;
+  private talk(id: string): void {
+    this.mode = 'dialogue';
+    if (id === 'sulan') {
+      if (this.quest === 1) this.advanceQuest(1);
+      if (this.quest >= 8 && this.world.lights.every((l) => l.lit)) {
+        this.showVictory();
+        return;
+      }
+      const text = this.quest === 1 || this.quest === 2
+        ? '月蚀吞掉了群岛的灯火。先点亮营地灯塔，再去冰湖寻找霜穹。'
+        : '灯塔一盏盏亮起来了。把散落的月羽也带回来吧，银月需要它们。';
+      this.ui.setDialogue('营地长老·苏澜', text);
+    } else if (id === 'glenn') {
+      this.ui.setDialogue('铁匠·格林', '把武器或护符交给我，我能用金币和碎片把它打得更亮。', [{ id: 'forge', label: '打开锻造' }]);
+    } else if (id === 'luna') {
+      this.ui.setDialogue('行商·露娜', '雪原路上什么都缺。药水、装备匣和碎片，价钱公道。', [{ id: 'shop', label: '看看货物' }]);
+    } else {
+      this.ui.setDialogue('星象学者·星尘', `你已拾起 ${this.feathers.length} 片月羽。三十片齐聚时，银月会重新认得回家的路。`);
+    }
+    this.ui.setMode('dialogue');
+  }
+
+  private advanceQuest(step: number): void {
+    if (this.quest === step) this.quest = step + 1;
+  }
+
+  private checkQuest(): void {
+    if (this.quest === 3 && this.world.lights[1].lit) this.advanceQuest(3);
+    if (this.quest === 4 && this.region === 'forest' && (this.feathers.length >= 8 || this.forestKills >= 3)) this.advanceQuest(4);
+    if (this.quest === 5 && this.world.lights[2].lit) this.advanceQuest(5);
+    if (this.quest === 6 && this.world.lights[3].lit) this.advanceQuest(6);
+    if (this.quest === 7 && this.world.lights[4].lit) this.advanceQuest(7);
+  }
+
+  private showVictory(): void {
+    this.cleared = true;
+    this.quest = 9;
+    this.persist();
+    this.mode = 'victory';
+    this.ui.renderVictory(`用时 ${Math.floor(this.playTime / 60)}分${Math.floor(this.playTime % 60)}秒 · 等级 ${this.level} · 月羽 ${this.feathers.length}/30 · 首领已尽数击败。你可以继续在雪原漫游。`);
+    this.ui.setMode('victory');
+  }
+
+  private openBag(): void {
+    this.mode = 'bag';
+    this.ui.renderBag(this.bag, this.weapon, this.amulet);
+    this.ui.setMode('bag');
+  }
+
+  private openSkills(): void {
+    this.mode = 'skills';
+    this.ui.renderSkills(this.skillPoints, this.skills);
+    this.ui.setMode('skills');
+  }
+
+  private equip(uid: string): void {
+    const idx = this.bag.findIndex((i) => i.uid === uid);
+    if (idx < 0) return;
+    const item = this.bag[idx];
+    this.bag.splice(idx, 1);
+    if (item.slot === 'weapon') {
+      if (this.weapon) this.bag.push(this.weapon);
+      this.weapon = item;
+    } else {
+      if (this.amulet) this.bag.push(this.amulet);
+      this.amulet = item;
+    }
+    this.refreshStats();
+    this.ui.renderBag(this.bag, this.weapon, this.amulet);
+    this.persist();
+  }
+
+  private sell(uid: string): void {
+    const idx = this.bag.findIndex((i) => i.uid === uid);
+    if (idx < 0) return;
+    this.gold += sellValue(this.bag[idx]);
+    this.bag.splice(idx, 1);
+    this.ui.renderBag(this.bag, this.weapon, this.amulet);
+  }
+
+  private spendSkill(id: string): void {
+    const node = SKILLS.find((s) => s.id === id);
+    if (!node || this.skillPoints <= 0) return;
+    const rank = this.skills[id] ?? 0;
+    if (rank >= node.max) return;
+    this.skills[id] = rank + 1;
+    this.skillPoints--;
+    this.refreshStats();
+    this.ui.renderSkills(this.skillPoints, this.skills);
+    this.persist();
+  }
+
+  private buy(kind: string): void {
+    if (kind === 'potion' && this.gold >= 18) { this.gold -= 18; this.potions++; }
+    if (kind === 'crate' && this.gold >= 40) { this.gold -= 40; this.bag.push(rollItem(Math.random() < 0.5 ? 'weapon' : 'amulet', this.level, 0.15)); }
+    if (kind === 'shard' && this.gold >= 25) { this.gold -= 25; this.shards++; }
+    this.banner = `金币 ${this.gold}`;
+    this.bannerT = 1.2;
+  }
+
+  private forge(slot: 'weapon' | 'amulet'): void {
+    const item = slot === 'weapon' ? this.weapon : this.amulet;
+    if (!item || item.upgrade >= 10) return;
+    const cost = 20 + item.upgrade * 8;
+    if (this.gold < cost || this.shards < 1) {
+      this.banner = '金币或碎片不足';
+      this.bannerT = 1.4;
       return;
     }
+    this.gold -= cost;
+    this.shards -= 1;
+    item.upgrade++;
+    this.refreshStats();
+    this.banner = `${item.name} 强化至 +${item.upgrade}`;
+    this.bannerT = 1.6;
+    this.persist();
+  }
+
+  private travel(id: number): void {
+    const lh = LIGHTHOUSES.find((l) => l.id === id);
+    if (!lh || !this.world.lights.find((l) => l.id === id)?.lit) return;
+    this.px = lh.x + 2;
+    this.pz = lh.z + 2;
+    this.enterPlay();
+  }
+
+  private drink(): void {
+    if (this.potions <= 0) return;
+    this.potions--;
+    this.hp = Math.min(this.stats.maxHp, this.hp + 40);
+    this.audio.pickup();
+  }
+
+  private toggleLock(): void {
+    if (this.lockId) { this.lockId = null; return; }
     let best: Foe | null = null;
     let bestD = 18;
     for (const f of this.foes) {
       if (!f.alive) continue;
       const d = Math.hypot(f.x - this.px, f.z - this.pz);
-      if (d < bestD) {
-        bestD = d;
-        best = f;
-      }
+      if (d < bestD) { bestD = d; best = f; }
     }
     this.lockId = best?.id ?? null;
   }
@@ -874,7 +1045,7 @@ export class Game {
 
   private showTelegraph(f: Foe, kind: 'ring' | 'line' | 'circle'): void {
     this.clearTelegraph(f);
-    f.telegraph = makeTelegraph(kind, f.kind === 'boss' ? 0xff9aa8 : 0x8fd0ff);
+    f.telegraph = makeTelegraph(kind, isBoss(f.kind) ? 0xff9aa8 : 0x8fd0ff);
     this.scene.add(f.telegraph);
   }
 
@@ -890,53 +1061,47 @@ export class Game {
     f.telegraph = null;
   }
 
-  private syncFoes(): void {
+  private syncWorld(): void {
     for (const f of this.foes) {
-      f.root.position.set(f.x, 0, f.z);
+      f.root.position.x = f.x;
+      f.root.position.z = f.z;
       f.root.rotation.y = f.yaw;
       f.root.visible = f.alive;
     }
-    this.npc.lookAt(this.px, 1.2, this.pz);
   }
 
   private revive(): void {
-    this.hp = 100;
-    this.stamina = 100;
-    this.px = 0;
-    this.pz = 4;
+    this.hp = this.stats.maxHp;
+    this.stamina = this.stats.maxStam;
+    this.px = 0; this.pz = 4;
     this.enterPlay();
   }
 
   private drawUi(): void {
     const lock = this.lockTarget();
-    const boss = this.foes.find((f) => f.kind === 'boss');
-    const nearElder = dist2(this.px, this.pz, ELDER.x, ELDER.z) < 6;
-    const nearCampLh = dist2(this.px, this.pz, 8.5, -6.5) < 8;
+    const boss = this.foes.find((f) => isBoss(f.kind) && f.alive && regionAt(f.x, f.z) === this.region);
+    let prompt = '';
+    if (this.mode === 'play') {
+      const npc = NPCS.find((n) => dist2(this.px, this.pz, n.x, n.z) < 36);
+      const lh = this.world.lights.find((l) => dist2(this.px, this.pz, l.x, l.z) < 64);
+      if (npc) prompt = `F 与${npc.name}交谈`;
+      else if (lh) prompt = 'F 使用灯塔传送 / 记录进度';
+      else if (dist2(this.px, this.pz, 112, 188) < 64) prompt = 'F 查看封印之门';
+    }
     this.ui.updateHud({
-      hp: this.hp,
-      maxHp: 100,
-      stamina: this.stamina,
-      lunar: this.lunar,
-      skillCd: this.skillCd,
-      skillMax: 6,
-      region: this.region === 'lake' ? '冰湖' : '雪原营地',
-      banner: this.banner,
-      fps: this.fps,
-      showFps: this.settings.showFps,
-      bossHp: boss?.hp ?? 0,
-      bossMax: boss?.maxHp ?? 1,
-      bossName: '冰冠守卫·霜穹',
-      bossVisible: Boolean(boss?.alive && this.bossArmed),
-      prompt: this.mode === 'play' ? (nearElder ? 'F 与营地长者交谈' : nearCampLh ? 'F 在灯塔记录进度' : '') : '',
-      lockName: lock ? (lock.kind === 'boss' ? '冰冠守卫·霜穹' : lock.kind === 'wolf' ? '霜蚀狼' : '寒冰哨卫') : '',
-      objective: this.world.lakeLit ? '冰湖灯塔已修复，可返回营地' : '前往冰湖，击败霜穹并修复灯塔',
+      hp: this.hp, maxHp: this.stats.maxHp, stamina: (this.stamina / this.stats.maxStam) * 100, lunar: this.lunar,
+      skillCd: this.skillCd, region: REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
+      bossHp: boss?.hp ?? 0, bossMax: boss?.maxHp ?? 1, bossName: boss?.name ?? '', bossVisible: Boolean(boss),
+      prompt, lockName: lock?.name ?? '', objective: this.ui.questText(Math.min(this.quest, 8)),
+      level: this.level, gold: this.gold, potions: this.potions, feathers: this.feathers.length,
     });
     this.ui.drawMinimap(
       { x: this.px, z: this.pz, yaw: this.pyaw },
       this.foes.map((f) => ({ x: f.x, z: f.z, kind: f.kind, alive: f.alive })),
+      this.world.lights.map((l) => ({ x: l.x, z: l.z, lit: l.lit })),
       [
-        { x: 8.5, z: -6.5, lit: this.world.campLit },
-        { x: -16, z: 58, lit: this.world.lakeLit },
+        ...NPCS.map((n) => ({ x: n.x, z: n.z, color: '#9ad0ff' })),
+        ...this.world.feathers.filter((f) => !f.taken).map((f) => ({ x: f.x, z: f.z, color: '#efe6ff' })),
       ],
     );
   }

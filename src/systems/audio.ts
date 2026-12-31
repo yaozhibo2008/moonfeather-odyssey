@@ -135,4 +135,6 @@ export class AudioSys {
   hurt(): void { this.env(90, 0.18, 'sawtooth', 0.08, -30); }
   chime(): void { this.env(660, 0.4, 'sine', 0.08); this.env(990, 0.5, 'sine', 0.05); }
   warn(): void { this.env(240, 0.16, 'square', 0.04); }
+  level(): void { this.env(520, 0.2, 'sine', 0.07); this.env(780, 0.28, 'triangle', 0.05); }
+  pickup(): void { this.env(880, 0.16, 'sine', 0.06); }
 }

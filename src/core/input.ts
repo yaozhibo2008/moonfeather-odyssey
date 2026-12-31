@@ -12,6 +12,9 @@ export interface Intents {
   interact: boolean;
   pause: boolean;
   lightHeld: boolean;
+  skills: boolean;
+  bag: boolean;
+  potion: boolean;
 }
 
 export class Input {
@@ -19,6 +22,7 @@ export class Input {
     moveX: 0, moveZ: 0, lookDX: 0, lookDY: 0,
     light: false, heavy: false, dodge: false, skill: false, ult: false,
     lock: false, interact: false, pause: false, lightHeld: false,
+    skills: false, bag: false, potion: false,
   };
 
   private keys = new Set<string>();
@@ -57,6 +61,9 @@ export class Input {
     i.lock = false;
     i.interact = false;
     i.pause = false;
+    i.skills = false;
+    i.bag = false;
+    i.potion = false;
   }
 
   endFrame(): void {
@@ -116,6 +123,9 @@ export class Input {
     }
     if (e.code === 'KeyF') this.intents.interact = true;
     if (e.code === 'Escape') this.intents.pause = true;
+    if (e.code === 'KeyT') this.intents.skills = true;
+    if (e.code === 'KeyB') this.intents.bag = true;
+    if (e.code === 'KeyH') this.intents.potion = true;
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
