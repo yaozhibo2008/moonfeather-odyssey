@@ -135,6 +135,12 @@ export class AudioSys {
   hurt(): void { this.env(90, 0.18, 'sawtooth', 0.08, -30); }
   chime(): void { this.env(660, 0.4, 'sine', 0.08); this.env(990, 0.5, 'sine', 0.05); }
   warn(): void { this.env(240, 0.16, 'square', 0.04); }
+  bossCue(kind: 'line' | 'ring' | 'circle' | 'phase'): void {
+    if (kind === 'phase') { this.env(180, 0.4, 'sawtooth', 0.06, 80); this.env(420, 0.35, 'triangle', 0.04); }
+    else if (kind === 'ring') this.env(160, 0.28, 'square', 0.045, -40);
+    else if (kind === 'circle') this.env(320, 0.22, 'triangle', 0.04, 60);
+    else this.env(210, 0.2, 'sawtooth', 0.04, -30);
+  }
   level(): void { this.env(520, 0.2, 'sine', 0.07); this.env(780, 0.28, 'triangle', 0.05); }
   pickup(): void { this.env(880, 0.16, 'sine', 0.06); }
   fox(): void { this.env(740, 0.12, 'sine', 0.05); this.env(1100, 0.16, 'triangle', 0.03); }

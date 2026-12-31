@@ -6,7 +6,7 @@ import { hasSave, loadSave, writeSave, type SaveData } from '../core/save';
 import { loadSettings, saveSettings, type Settings } from '../core/settings';
 import {
   createAssassin, createBear, createBoss1, createBoss2, createBoss3, createGargoyle, createOwl,
-  createSentinel, createShield, createSummoner, createWisp, createWolf, isBoss, makeTelegraph, type Foe,
+  createSentinel, createShield, createSummoner, createWisp, createWolf, isBoss, makeTelegraph, setTelegraphFill, type Foe,
 } from '../entities/foes';
 import { animateHeroine, createHeroine, type HeroineRig } from '../entities/heroine';
 import { DamageLayer, Vfx } from '../combat/vfx';
@@ -30,6 +30,7 @@ import { biomeFog, buildWorld, collide, setLighthouseLit, type WorldRefs } from 
 
 interface Bolt { mesh: THREE.Mesh; x: number; z: number; vx: number; vz: number; life: number; dmg: number }
 interface Drop { mesh: THREE.Mesh; x: number; z: number; item: Item | null; gold: number; potion: boolean }
+interface Hazard { mesh: THREE.Mesh; x: number; z: number; t: number; max: number; dmg: number }
 
 const STEP = 1 / 60;
 
@@ -49,6 +50,7 @@ export class Game {
   private foes: Foe[] = [];
   private bolts: Bolt[] = [];
   private drops: Drop[] = [];
+  private hazards: Hazard[] = [];
 
   private mode: 'title' | 'play' | 'pause' | 'dialogue' | 'dead' | 'bag' | 'skills' | 'shop' | 'forge' | 'travel' | 'victory' | 'diff' | 'dungeon' | 'perk' | 'endless' | 'board' | 'codex' | 'photo' | 'quests' | 'cutscene' | 'tutorial' = 'title';
   private px = 0;
@@ -246,6 +248,28 @@ export class Game {
         warp: (x: number, z: number) => { this.px = x; this.pz = z; this.region = 'lake'; },
         foeHp: (id: string) => this.foes.find((f) => f.id === id)?.hp ?? -1,
         foeState: (id: string) => this.foes.find((f) => f.id === id)?.state ?? '',
+        boss: (id: string) => {
+          const f = this.foes.find((x) => x.id === id);
+          return f ? { state: f.state, phase: f.phase, move: f.moveName, telegraph: Boolean(f.telegraph), hp: f.hp, maxHp: f.maxHp, aimLocked: f.aimLocked } : null;
+        },
+        setBossHp: (id: string, ratio: number) => {
+          const f = this.foes.find((x) => x.id === id);
+          if (f) f.hp = f.maxHp * ratio;
+        },
+        warpBoss: (id: string) => {
+          const f = this.foes.find((x) => x.id === id);
+          if (!f) return;
+          this.px = f.x;
+          this.pz = f.z - 3.2;
+          this.region = f.region === 'forest' ? 'forest' : f.region === 'arena' ? 'arena' : 'lake';
+        },
+        playerHp: () => this.hp,
+        pos: () => ({ x: this.px, z: this.pz }),
+        parkAdds: () => {
+          for (const f of this.foes) {
+            if (!isBoss(f.kind) && f.region === 'arena') { f.alive = false; f.root.visible = false; }
+          }
+        },
         openCodex: () => { this.mode = 'codex'; this.ui.setMode('codex'); this.renderCodex('ach'); },
         openPhoto: () => this.enterPhoto(),
         openSettings: () => { this.ui.syncSettingsForm(); this.refreshBinds(); this.ui.setMode('settings'); },
@@ -599,6 +623,7 @@ export class Game {
     this.updatePlayerMove(dt);
     this.updateFoes(dt);
     this.updateBolts(dt);
+    this.updateHazards(dt);
     this.checkPerfectDodge();
     this.collectNearby();
     this.checkQuest();
@@ -865,7 +890,7 @@ export class Game {
       if (this.endless && f.region !== 'endless') continue;
       if (here !== home && !isBoss(f.kind) && f.kind !== 'wisp') continue;
       if (dist > 22 && !isBoss(f.kind)) continue;
-      f.yaw = Math.atan2(dx, dz);
+      if (!(isBoss(f.kind) && f.aimLocked)) f.yaw = Math.atan2(dx, dz);
       if (f.kind === 'owl') f.root.position.y = 0.4 + Math.sin(this.time * 3 + f.x) * 0.2;
       if (isBoss(f.kind)) f.cooldown = Math.max(0, f.cooldown - dt * Math.max(0, 1 / this.scale.bossCd - 1));
       if (f.state === 'stagger') {
@@ -970,115 +995,216 @@ export class Game {
   }
 
   private tickBoss1(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
-    if (f.hp < f.maxHp * 0.5 && f.phase === 1) { f.phase = 2; this.banner = '霜穹进入狂暴'; this.bannerT = 2; }
-    const haste = f.phase === 2 ? 0.7 : 1;
+    if (f.hp < f.maxHp * 0.5 && f.phase === 1) this.queueBossPhase(f, 2, '霜穹进入狂暴');
+    if (this.tickBossGate(f)) return;
     if (f.state === 'idle') {
       if (dist > 3.2) { f.x += (dx / dist) * 2.6 * dt; f.z += (dz / dist) * 2.6 * dt; }
       else if (f.cooldown <= 0) {
-        f.hitOnce = false; f.stateT = 0;
-        if (f.phase === 2 && Math.random() > 0.55) f.state = 'pillars';
-        else if (Math.random() > 0.45) { f.state = 'shock'; this.showTelegraph(f, 'ring'); }
-        else { f.state = 'cleave'; this.showTelegraph(f, 'line'); }
-        this.audio.warn();
+        if (f.phase === 2 && Math.random() > 0.55) this.beginBossMove(f, 'pillars', '冰柱弹幕', 1.15, 'circle');
+        else if (Math.random() > 0.45) this.beginBossMove(f, 'shock', '霜环震波', 1.1, 'ring');
+        else this.beginBossMove(f, 'cleave', '冰冠横扫', 0.9, 'line');
       }
     } else if (f.state === 'cleave') {
+      this.lockBossAim(f, 0.9);
       this.placeTelegraph(f, 3.6);
-      if (f.stateT > 0.95 * haste) {
-        if (dist < 4.2 && Math.abs(wrapAngle(Math.atan2(dx, dz) - f.yaw)) < 0.55) this.hurtPlayer(22);
-        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.3 * haste;
+      this.fillBossTelegraph(f, 0.9);
+      if (f.stateT > 0.9) {
+        const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
+        if (dist < 4.2 && facing < 0.55) this.hurtPlayer(22);
+        this.endBossMove(f, 1.05);
       }
     } else if (f.state === 'shock') {
-      if (f.telegraph) { f.telegraph.position.set(f.x, 0.06, f.z); f.telegraph.scale.setScalar(0.6 + f.stateT * 2.4); }
-      if (f.stateT > 1.05 * haste) {
+      if (f.telegraph) f.telegraph.position.set(f.x, 0.06, f.z);
+      this.fillBossTelegraph(f, 1.1);
+      if (f.stateT > 1.1) {
         if (dist < 5.4) this.hurtPlayer(18);
-        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.5 * haste;
+        this.endBossMove(f, 1.1);
       }
     } else if (f.state === 'pillars') {
-      if (f.stateT < dt * 2) this.delayedHazards(5, 16);
-      if (f.stateT > 1.3) { f.state = 'recover'; f.stateT = 0; f.cooldown = 1.6 * haste; }
-    } else if (f.state === 'recover' && f.stateT > 0.55 * haste) f.state = 'idle';
+      if (f.stateT < dt * 2) this.delayedHazards(5, 16, 1.15);
+      this.fillBossTelegraph(f, 1.15);
+      if (f.stateT > 1.2) this.endBossMove(f, 1.15);
+    } else if (f.state === 'recover' && f.stateT > 0.95) { f.state = 'idle'; f.moveName = ''; }
   }
 
   private tickBoss2(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
-    if (f.hp < f.maxHp * 0.5 && f.phase === 1) { f.phase = 2; this.banner = '幽翎展开影涡'; this.bannerT = 2; }
+    if (f.hp < f.maxHp * 0.5 && f.phase === 1) this.queueBossPhase(f, 2, '幽翎展开影涡');
+    if (this.tickBossGate(f)) return;
     if (f.state === 'idle') {
       if (dist > 4) { f.x += (dx / dist) * 3 * dt; f.z += (dz / dist) * 3 * dt; }
       else if (f.cooldown <= 0) {
-        f.stateT = 0; f.hitOnce = false;
         const r = Math.random();
-        if (f.phase === 2 && r > 0.66) { f.state = 'vortex'; this.showTelegraph(f, 'ring'); }
-        else if (r > 0.4) { f.state = 'volley'; this.showTelegraph(f, 'circle'); }
-        else { f.state = 'blink'; this.showTelegraph(f, 'line'); }
-        this.audio.warn();
+        if (f.phase === 2 && r > 0.66) this.beginBossMove(f, 'vortex', '影涡', 1.15, 'ring');
+        else if (r > 0.4) this.beginBossMove(f, 'volley', '羽扇齐射', 0.95, 'circle');
+        else this.beginBossMove(f, 'blink', '影闪斩', 1.0, 'circle');
       }
-    } else if (f.state === 'volley' && f.stateT > 0.7) {
-      for (let i = -2; i <= 2; i++) this.spawnBolt(f.x, f.z, this.px + i * 1.2, this.pz + i * 0.4, 13);
-      this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.6;
-    } else if (f.state === 'blink' && f.stateT > 0.55) {
-      f.x = this.px + 1.5; f.z = this.pz;
-      if (dist < 3) this.hurtPlayer(20);
-      this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.4;
+    } else if (f.state === 'volley') {
+      this.lockBossAim(f, 0.95);
+      if (!f.aimLocked) { f.lockX = this.px; f.lockZ = this.pz; }
+      if (f.telegraph) f.telegraph.position.set(f.lockX, 0.06, f.lockZ);
+      this.fillBossTelegraph(f, 0.95);
+      if (f.stateT > 0.95) {
+        const yaw = Math.atan2(f.lockX - f.x, f.lockZ - f.z);
+        for (let i = -2; i <= 2; i++) {
+          this.spawnBolt(f.x, f.z, f.lockX + Math.cos(yaw) * i * 1.1, f.lockZ - Math.sin(yaw) * i * 1.1, 13);
+        }
+        this.endBossMove(f, 1.05);
+      }
+    } else if (f.state === 'blink') {
+      this.lockBossAim(f, 1.0);
+      if (!f.aimLocked) { f.lockX = this.px; f.lockZ = this.pz; }
+      if (f.telegraph) f.telegraph.position.set(f.lockX, 0.06, f.lockZ);
+      this.fillBossTelegraph(f, 1.0);
+      if (f.stateT > 1.0) {
+        f.x = f.lockX; f.z = f.lockZ;
+        if (Math.hypot(this.px - f.lockX, this.pz - f.lockZ) < 1.8) this.hurtPlayer(20);
+        this.endBossMove(f, 1.0);
+      }
     } else if (f.state === 'vortex') {
-      if (f.telegraph) f.telegraph.position.set(this.px, 0.06, this.pz);
-      if (f.stateT > 1.1) {
-        if (dist < 4.5) this.hurtPlayer(18);
+      this.lockBossAim(f, 1.15);
+      if (!f.aimLocked) { f.lockX = this.px; f.lockZ = this.pz; }
+      if (f.telegraph) f.telegraph.position.set(f.lockX, 0.06, f.lockZ);
+      this.fillBossTelegraph(f, 1.15);
+      if (f.stateT > 1.15) {
+        if (Math.hypot(this.px - f.lockX, this.pz - f.lockZ) < 4.2) this.hurtPlayer(18);
         this.spawnWispNear(f);
-        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.8;
+        this.endBossMove(f, 1.2);
       }
-    } else if (f.state === 'recover' && f.stateT > 0.45) f.state = 'idle';
+    } else if (f.state === 'recover' && f.stateT > 0.95) { f.state = 'idle'; f.moveName = ''; }
   }
 
   private tickBoss3(f: Foe, dist: number, dx: number, dz: number, dt: number): void {
-    if (f.hp < f.maxHp * 0.66 && f.phase === 1) { f.phase = 2; this.banner = '暗月升起轨道光刃'; this.bannerT = 2; }
-    if (f.hp < f.maxHp * 0.33 && f.phase === 2) { f.phase = 3; this.banner = '仲裁者进入狂暴'; this.bannerT = 2; }
-    const haste = f.phase === 3 ? 0.62 : f.phase === 2 ? 0.8 : 1;
+    if (f.hp < f.maxHp * 0.66 && f.phase === 1) this.queueBossPhase(f, 2, '暗月升起轨道光刃');
+    if (f.hp < f.maxHp * 0.33 && f.phase === 2) this.queueBossPhase(f, 3, '仲裁者进入狂暴');
+    if (this.tickBossGate(f)) return;
     if (f.state === 'idle') {
       if (dist > 4.5) { f.x += (dx / dist) * 2.4 * dt; f.z += (dz / dist) * 2.4 * dt; }
       else if (f.cooldown <= 0) {
-        f.stateT = 0;
         const r = Math.random();
-        if (f.phase >= 2 && r > 0.7) { f.state = 'laser'; this.showTelegraph(f, 'line'); }
-        else if (r > 0.45) { f.state = 'rings'; this.showTelegraph(f, 'ring'); }
-        else { f.state = 'scythe'; this.showTelegraph(f, 'line'); }
-        this.audio.warn();
+        if (f.phase >= 3 && r > 0.72) this.beginBossMove(f, 'nova', '月蚀新星', 1.2, 'ring');
+        else if (f.phase >= 2 && r > 0.55) this.beginBossMove(f, 'laser', '轨道光刃', 1.15, 'line');
+        else if (r > 0.4) this.beginBossMove(f, 'rings', '重力环', 1.1, 'ring');
+        else this.beginBossMove(f, 'scythe', '月镰横扫', 0.95, 'line');
       }
     } else if (f.state === 'scythe') {
+      this.lockBossAim(f, 0.95);
       this.placeTelegraph(f, 5);
-      if (f.stateT > 0.8 * haste) {
-        if (dist < 5.5) this.hurtPlayer(f.phase === 3 ? 26 : 20);
-        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.2 * haste;
+      this.fillBossTelegraph(f, 0.95);
+      if (f.stateT > 0.95) {
+        const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
+        if (dist < 5.2 && facing < 0.62) this.hurtPlayer(f.phase === 3 ? 26 : 20);
+        this.endBossMove(f, 1.0);
       }
-    } else if (f.state === 'rings') {
-      if (f.telegraph) { f.telegraph.position.set(f.x, 0.06, f.z); f.telegraph.scale.setScalar(0.5 + f.stateT * 2); }
-      if (f.stateT > 1.0 * haste) {
-        if (dist < 6) this.hurtPlayer(18);
-        this.spawnWispNear(f);
-        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.5 * haste;
+    } else if (f.state === 'rings' || f.state === 'nova') {
+      const wind = f.state === 'nova' ? 1.2 : 1.1;
+      if (f.telegraph) f.telegraph.position.set(f.x, 0.06, f.z);
+      this.fillBossTelegraph(f, wind);
+      if (f.stateT > wind) {
+        const radius = f.state === 'nova' ? 7.2 : 6;
+        if (dist < radius) this.hurtPlayer(f.state === 'nova' ? 24 : 18);
+        if (f.state === 'rings') this.spawnWispNear(f);
+        this.endBossMove(f, 1.1);
       }
     } else if (f.state === 'laser') {
+      if (!f.aimLocked) f.yaw += dt * 1.1;
+      this.lockBossAim(f, 1.15);
       this.placeTelegraph(f, 8);
-      f.yaw += dt * 1.4;
-      if (f.stateT > 1.3 * haste) {
-        if (dist < 8 && Math.abs(wrapAngle(Math.atan2(dx, dz) - f.yaw)) < 0.35) this.hurtPlayer(16);
-        this.clearTelegraph(f); f.state = 'recover'; f.stateT = 0; f.cooldown = 1.3 * haste;
+      this.fillBossTelegraph(f, 1.15);
+      if (f.stateT > 1.15) {
+        const facing = Math.abs(wrapAngle(Math.atan2(this.px - f.x, this.pz - f.z) - f.yaw));
+        if (dist < 8 && facing < 0.32) this.hurtPlayer(16);
+        this.endBossMove(f, 1.05);
       }
-    } else if (f.state === 'recover' && f.stateT > 0.4 * haste) f.state = 'idle';
+    } else if (f.state === 'recover' && f.stateT > 0.9) { f.state = 'idle'; f.moveName = ''; }
   }
 
-  private delayedHazards(n: number, dmg: number): void {
+  private delayedHazards(n: number, dmg: number, delay: number): void {
+    if (this.hazards.length) return;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + this.time;
       const tx = this.px + Math.cos(a) * (1.5 + (i % 3));
       const tz = this.pz + Math.sin(a) * (1.5 + (i % 3));
-      const mark = makeTelegraph('circle', 0xffb0b0);
+      const mark = makeTelegraph('circle', this.settings.colorblind ? 0xffc14a : 0xffb0b0);
       mark.position.set(tx, 0.06, tz);
       this.scene.add(mark);
-      window.setTimeout(() => {
-        this.scene.remove(mark);
-        if (dist2(this.px, this.pz, tx, tz) < 2.4 * 2.4) this.hurtPlayer(dmg);
-        this.vfx.burst(tx, 0.6, tz, 0xb9e0ff, 8);
-      }, 1000);
+      this.hazards.push({ mesh: mark, x: tx, z: tz, t: delay, max: delay, dmg });
     }
+  }
+
+  private updateHazards(dt: number): void {
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const h = this.hazards[i];
+      h.t -= dt;
+      setTelegraphFill(h.mesh, 1 - h.t / h.max);
+      if (h.t > 0) continue;
+      this.scene.remove(h.mesh);
+      if (dist2(this.px, this.pz, h.x, h.z) < 2.4 * 2.4) this.hurtPlayer(h.dmg);
+      this.vfx.burst(h.x, 0.6, h.z, 0xb9e0ff, 8);
+      this.hazards.splice(i, 1);
+    }
+  }
+
+  private queueBossPhase(f: Foe, phase: number, text: string): void {
+    if (f.pendingPhase >= phase || f.phase >= phase) return;
+    f.pendingPhase = phase;
+    this.banner = text;
+    this.bannerT = 2.2;
+  }
+
+  private tickBossGate(f: Foe): boolean {
+    if (f.state === 'transition') {
+      f.flashT = 0.16;
+      f.aimLocked = true;
+      if (f.stateT > 1.2) {
+        f.state = 'idle';
+        f.stateT = 0;
+        f.cooldown = 0.85;
+        f.aimLocked = false;
+        f.moveName = '';
+      }
+      return true;
+    }
+    if (f.pendingPhase && (f.state === 'idle' || (f.state === 'recover' && f.stateT > 0.35))) {
+      f.phase = f.pendingPhase;
+      f.pendingPhase = 0;
+      f.state = 'transition';
+      f.stateT = 0;
+      f.moveName = '阶段转换';
+      this.clearTelegraph(f);
+      this.audio.bossCue('phase');
+      return true;
+    }
+    return false;
+  }
+
+  private beginBossMove(f: Foe, state: string, name: string, windup: number, tele: 'ring' | 'line' | 'circle'): void {
+    f.state = state;
+    f.stateT = 0;
+    f.hitOnce = false;
+    f.aimLocked = false;
+    f.windupMax = windup;
+    f.moveName = name;
+    f.lockX = this.px;
+    f.lockZ = this.pz;
+    this.showTelegraph(f, tele);
+    this.audio.bossCue(tele);
+  }
+
+  private lockBossAim(f: Foe, windup: number): void {
+    if (!f.aimLocked && f.stateT >= Math.max(0.2, windup - 0.28)) f.aimLocked = true;
+    f.flashT = Math.max(f.flashT, 0.08);
+  }
+
+  private fillBossTelegraph(f: Foe, windup: number): void {
+    if (f.telegraph) setTelegraphFill(f.telegraph, f.stateT / windup);
+  }
+
+  private endBossMove(f: Foe, recover: number): void {
+    this.clearTelegraph(f);
+    f.state = 'recover';
+    f.stateT = 0;
+    f.cooldown = recover;
+    f.aimLocked = false;
   }
 
   private spawnWispNear(f: Foe): void {
@@ -1193,7 +1319,7 @@ export class Game {
     this.iframe = 0.45;
     this.audio.hurt();
     this.cam.addTrauma(0.28);
-    this.dmg.spawn(this.px, 1.9, this.pz, `-${amount}`);
+    this.dmg.spawn(this.px, 1.9, this.pz, `-${Math.round(amount)}`);
   }
 
   private tryInteract(): void {
@@ -2109,7 +2235,7 @@ export class Game {
     this.ui.updateHud({
       hp: this.hp, maxHp: this.stats.maxHp, stamina: (this.stamina / this.stats.maxStam) * 100, lunar: this.lunar,
       skillCd: this.skillCd, region: this.inDungeon ? '沉没神殿地牢' : REGION_NAME[this.region], banner: this.banner, fps: this.fps, showFps: this.settings.showFps,
-      bossHp: boss?.hp ?? 0, bossMax: boss?.maxHp ?? 1, bossName: boss?.name ?? '', bossVisible: Boolean(boss),
+      bossHp: boss?.hp ?? 0, bossMax: boss?.maxHp ?? 1, bossName: boss ? `${boss.name} · ${boss.phase}阶段${boss.moveName ? ` · ${boss.moveName}` : ''}` : '', bossVisible: Boolean(boss),
       prompt, lockName: lock?.name ?? '', objective: this.ui.questText(Math.min(this.quest, 8)),
       level: this.level, gold: this.gold, potions: this.potions, feathers: this.feathers.length,
       runInfo: this.runInfo(),

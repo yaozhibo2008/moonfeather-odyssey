@@ -27,6 +27,12 @@ export interface Foe {
   telegraph: THREE.Mesh | null;
   region: string;
   flashT: number;
+  aimLocked: boolean;
+  lockX: number;
+  lockZ: number;
+  windupMax: number;
+  moveName: string;
+  pendingPhase: number;
 }
 
 function std(color: number, extras: THREE.MeshStandardMaterialParameters = {}): THREE.MeshStandardMaterial {
@@ -45,6 +51,7 @@ function base(id: string, kind: FoeKind, name: string, x: number, z: number, hp:
   return {
     id, kind, name, x, y: 0, z, yaw: 0, hp, maxHp: hp, radius, alive: true,
     state: 'idle', stateT: 0, cooldown: 0.4, hitOnce: false, phase: 1, xp, gold, root, telegraph: null, region, flashT: 0,
+    aimLocked: false, lockX: x, lockZ: z, windupMax: 1, moveName: '', pendingPhase: 0,
   };
 }
 
@@ -195,7 +202,25 @@ export function makeTelegraph(kind: 'ring' | 'line' | 'circle', color = 0x7ec8ff
   else mesh = new THREE.Mesh(new THREE.RingGeometry(0.4, 3.4, 24), mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = 0.06;
+  const fill = new THREE.Mesh(
+    kind === 'line' ? new THREE.PlaneGeometry(1.15, 7.4) : new THREE.CircleGeometry(kind === 'circle' ? 1.45 : 3.1, 24),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide }),
+  );
+  fill.name = 'fill';
+  fill.rotation.x = -Math.PI / 2;
+  fill.position.y = 0.01;
+  fill.scale.set(kind === 'line' ? 1 : 0.15, kind === 'line' ? 0.08 : 0.15, 1);
+  mesh.add(fill);
   return mesh;
+}
+
+export function setTelegraphFill(mesh: THREE.Mesh, progress: number): void {
+  const fill = mesh.getObjectByName('fill') as THREE.Mesh | undefined;
+  if (!fill) return;
+  const t = Math.max(0.08, Math.min(1, progress));
+  if (fill.geometry.type === 'PlaneGeometry') fill.scale.set(1, t, 1);
+  else fill.scale.setScalar(t);
+  (fill.material as THREE.MeshBasicMaterial).opacity = 0.22 + t * 0.4;
 }
 
 export function isBoss(kind: FoeKind): boolean {
